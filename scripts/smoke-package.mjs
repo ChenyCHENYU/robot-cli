@@ -4,6 +4,7 @@ import { mkdtemp, readFile, writeFile, rm, mkdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(await readFile(path.join(projectRoot, 'package.json'), 'utf8'));
@@ -48,6 +49,21 @@ try {
   const installedRoot = path.join(consumer, 'node_modules', ...pkg.name.split('/'));
   const installed = JSON.parse(await readFile(path.join(installedRoot, 'package.json'), 'utf8'));
   assert.equal(installed.version, pkg.version);
+  for (const entry of ['robot-brand.ts', 'vite.config.brand.ts']) {
+    assert.ok((await readFile(path.join(installedRoot, 'templates/brand', entry), 'utf8')).length > 0);
+  }
+  const readme = await readFile(path.join(installedRoot, 'README.md'), 'utf8');
+  assert.match(readme, /robot info --start/);
+  const assetBase = `https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v${pkg.version}/`;
+  const assets = [...readme.matchAll(/src="([^"]*docs\/assets\/[\w.-]+)"/g)].map(match => {
+    assert.ok(match[1].startsWith(assetBase), 'Expected a versioned README image URL for npm');
+    return match[1].slice(assetBase.length);
+  });
+  assert.ok(assets.length >= 4, 'Expected a brand logo and three terminal captures');
+  for (const asset of assets) {
+    const content = await readFile(path.join(installedRoot, asset));
+    assert.ok(content.length > 0, `Missing README asset ${asset}`);
+  }
   const bin = path.join(installedRoot, 'bin/robot.js');
   assert.equal((await run(process.execPath, [bin, '--version'], consumer)).trim(), pkg.version);
   const list = await run(process.execPath, [bin, 'list'], consumer);
@@ -57,6 +73,32 @@ try {
   const preview = await run(process.execPath, [bin, 'create', 'package-preview', '--yes', '--dry-run', '--skip-install', '--title', '安装包验收'], consumer);
   assert.match(preview, /安装包验收/);
   assert.match(preview, /预览完成/);
+  assert.equal(stripVTControlCharacters(preview), preview);
+  const custom = await run(process.execPath, [bin, 'create', 'custom-preview', '--yes', '--keep', 'demo,sys-manage', '--no-brand', '--dry-run'], consumer);
+  assert.match(custom, /自定义（保留组件演示与预览、系统管理）/);
+  assert.match(custom, /保留模板原样/);
+  const mobile = await run(process.execPath, [bin, 'create', 'mobile-preview', '-t', 'robot-h5', '--yes', '--dry-run', '--skip-install', '--h5-deploy', 'standalone', '--no-standards', '--ref', 'v1.2.3'], consumer);
+  assert.match(mobile, /独立应用/);
+  assert.match(mobile, /v1\.2\.3/);
+  assert.match(mobile, /pnpm/);
+  assert.doesNotMatch(mobile, /精简示例/);
+  const project = path.join(consumer, 'local-app');
+  await mkdir(path.join(project, '.robot-cli'), { recursive: true });
+  await writeFile(path.join(project, '.robot-cli/project.json'), JSON.stringify({
+    schemaVersion: 1, createdBy: 'robot-cli', template: { id: 'custom' }, packageManager: 'npm',
+  }));
+  await writeFile(path.join(project, 'package.json'), JSON.stringify({
+    name: 'local-app', scripts: { start: 'exit 1', test: 'exit 1' },
+  }));
+  const info = await run(process.execPath, [bin, 'info', project], consumer);
+  assert.match(info, /npm run start/);
+  assert.match(info, /npm run test/);
+  const diagnosis = await run(process.execPath, [bin, 'doctor', '--project', project], consumer);
+  assert.match(diagnosis, /npm run start/);
+  assert.match(diagnosis, /项目诊断/);
+  const start = await run('bun', ['--bun', bin, 'info', '--start'], project);
+  assert.match(start, /npm run start/);
+  assert.doesNotMatch(start, /npm run (dev|test)/);
   const underBun = await run('bun', ['--bun', bin, 'create', 'bun-preview', '--yes', '--dry-run', '--skip-install'], consumer);
   assert.match(underBun, /预览完成/);
   console.log(`Package smoke passed: ${pkg.name}@${pkg.version} (fresh production install, Node and Bun entry points).`);

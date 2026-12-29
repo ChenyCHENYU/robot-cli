@@ -3,9 +3,10 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import chalk from "chalk";
-import * as p from "@clack/prompts";
+import * as p from "./interaction";
 import ora from "ora";
 import { downloadTemplate } from "./download";
+import { freshnessLabel, parseTemplateRef } from "./template-ref";
 import { getAllTemplates } from "./templates";
 import {
   validateProjectName, copyTemplate, installDependencies,
@@ -17,14 +18,17 @@ import type {
 } from "./types";
 import {
   isTrimmableTemplate, selectTrimMode, getPresetSelection,
-  executeTrimming, getTrimSummary, type TrimSelection,
+  executeTrimming, getTrimSummary, keepSelection, type TrimSelection,
 } from "./trimmer";
 import {
   assertTemplateRuntime, getRequiredPackageManager, isVersionSupported,
   resolveDownloadedTemplateRuntime, runTemplateInitializer,
 } from "./template-runtime";
-import { getProjectGuidance, getProjectStartCommand, writeProjectGuide } from "./project-guide";
+import { getProjectGuidance, writeProjectGuide } from "./project-guide";
 import { CreationCancelled } from "./interaction";
+import { version } from "../package.json";
+import { applyBrand } from "./brand";
+import { platformOf, readCapabilities } from "./capabilities";
 
 function answer<T>(value: T | symbol): T {
   if (p.isCancel(value)) throw new CreationCancelled();
@@ -32,7 +36,7 @@ function answer<T>(value: T | symbol): T {
 }
 
 function step(number: number, title: string): void {
-  p.log.step(`${chalk.cyan(`${number}/3`)} ${chalk.bold(title)}`);
+  p.log.step(`${chalk.magentaBright(`${number}/3`)}  ${chalk.bold(title)}`);
 }
 
 /** A single creation path for both the wizard and automation. */
@@ -40,6 +44,7 @@ export async function createProject(
   projectName: string | undefined,
   options: CreateOptions = {},
 ): Promise<boolean> {
+  if (options.ref !== undefined) parseTemplateRef(options.ref);
   if (options.from && options.template) {
     throw new Error("--from 与 --template 只能选择一个。内置模板用 -t，自定义仓库用 --from。");
   }
@@ -49,29 +54,42 @@ export async function createProject(
   if (options.yes && !projectName?.trim()) {
     throw new Error("使用 --yes 时请提供项目目录，例如：robot create my-app --yes。");
   }
-  if (options.yes && options.preset === "custom") {
-    throw new Error("自定义预设需要交互选择功能。请移除 --yes，或改用 --preset lite / full。");
+  if (options.keep !== undefined && options.preset && options.preset !== "custom") {
+    throw new Error("--keep 已指定自定义保留项，请移除 --preset lite 或 full。");
   }
-  p.intro(chalk.bgCyan.black(options.dryRun ? " 创建预览 " : " 创建 Robot 项目 "));
+  if (options.yes && options.preset === "custom" && options.keep === undefined) {
+    throw new Error("自定义预设需要交互选择功能。请用 --keep 指定保留项，或移除 --yes。");
+  }
+  p.intro(options.dryRun ? "创建预览" : "创建项目", version);
   try {
-    step(1, "选择项目与用途");
-    const template = options.from ? customTemplate(options.from) : await selectTemplate(options);
+    if (!options.yes) step(1, "项目与用途");
+    const template = options.from ? customTemplate(options.from)
+      : await selectTemplate(options.keep !== undefined && !options.template ? { ...options, template: "robot-admin" } : options);
     assertTemplateRuntime(template);
+    if ((options.h5Deploy || options.standards === false) && template.key !== "robot-h5")
+      throw new Error("--h5-deploy 和 --no-standards 仅用于 robot-h5，请指定 -t robot-h5 或移除这些选项。");
+    if (options.keep !== undefined && !isTrimmableTemplate(template))
+      throw new Error("--keep 仅适用于 robot-admin 主分支。移动端与其他模板不使用 PC 功能。");
     const name = await handleProjectName(projectName, template, options);
     let selection: TrimSelection | undefined;
-    if (isTrimmableTemplate(template)) {
+    if (options.keep !== undefined) selection = keepSelection(options.keep);
+    else if (isTrimmableTemplate(template)) {
       selection = options.preset && options.preset !== "custom"
         ? getPresetSelection(options.preset)
-        : options.yes ? getPresetSelection("lite") : await selectTrimMode();
+        : options.yes ? getPresetSelection("lite") : await selectTrimMode(options.preset);
     } else if (options.preset && options.preset !== "full") {
       throw new Error(`${template.name} 暂不支持 ${options.preset} 预设，请移除 --preset。`);
     }
-    step(2, "设置产品与初始化方式");
+    if (!options.yes) step(2, "产品与初始化");
     const config = await configureProject(name, options, template);
-    step(3, options.dryRun ? "核对创建预览" : "核对并创建");
+    if (!options.yes) step(3, options.dryRun ? "核对设置" : "确认创建");
     showCreationPlan(name, template, config, options, selection);
     if (options.dryRun) {
-      p.outro("预览完成，未下载模板或写入项目。移除 --dry-run 后即可创建。");
+      const exists = await fs.pathExists(path.resolve(name));
+      if (exists) p.log.warn(options.yes
+        ? "目标目录已存在。--yes 不会覆盖，请改用新目录。"
+        : "目标目录已存在。实际创建时需确认是否替换，也可以换一个目录。");
+      p.outro("预览完成，未下载模板或写入项目。" + (exists ? "" : "移除 --dry-run 后即可创建。"));
       return false;
     }
     if (!options.yes && !answer(await p.confirm({ message: "按以上设置创建项目？", initialValue: true }))) {
@@ -89,8 +107,17 @@ export async function createProject(
 
 function customTemplate(source: string): SelectedTemplate {
   const repoUrl = source.trim();
-  if (!/^(https?:\/\/|ssh:\/\/|git@)/.test(repoUrl)) {
-    throw new Error("请提供有效的 Git 仓库地址，例如 https://github.com/org/repo 或 git@github.com:org/repo.git。");
+  // Only accept credential-free clone addresses. The URL becomes public project metadata.
+  let valid = /^git@[\w.-]+:[\w./-]+$/.test(repoUrl);
+  if (/^(https?|ssh):\/\//.test(repoUrl)) {
+    try {
+      const url = new URL(repoUrl);
+      valid = !url.password && (!url.username || (url.protocol === "ssh:" && url.username === "git"))
+        && url.pathname.length > 1 && !/[?#\\]/.test(repoUrl);
+    } catch { valid = false; }
+  }
+  if (!valid || /\s|\p{Cc}/u.test(repoUrl)) {
+    throw new Error("请使用不含凭据、查询参数或片段的 Git 仓库地址，例如 https://github.com/org/repo 或 git@github.com:org/repo.git。");
   }
   return {
     key: "custom", name: "自定义 Git 模板", description: "按仓库自身的文档与运行约定初始化",
@@ -101,7 +128,7 @@ function customTemplate(source: string): SelectedTemplate {
 async function selectTemplate(options: CreateOptions): Promise<SelectedTemplate> {
   const all = getAllTemplates();
   if (options.template) {
-    const template = all[options.template];
+    const template = Object.hasOwn(all, options.template) ? all[options.template] : undefined;
     if (!template) throw new Error(`模板「${options.template}」不存在。运行 robot list 查看可用模板，或用 --from 指定仓库。`);
     if (template.status === "coming-soon") throw new Error(`模板「${options.template}」尚未上线。运行 robot list 查看当前可用模板。`);
     return { key: options.template, ...template };
@@ -110,20 +137,20 @@ async function selectTemplate(options: CreateOptions): Promise<SelectedTemplate>
   const available = Object.entries(all).filter(([, template]) => template.status !== "coming-soon");
   if (options.advanced) return selectAdvancedTemplate(available);
   const selected = answer(await p.select({
-    message: "你要创建哪类项目？",
+    message: "你要创建哪类项目？", summary: "项目类型",
     options: [
       { value: "robot-admin", label: "PC 管理后台", hint: "Vue · Naive UI · 登录、权限与业务组件" },
       { value: "robot-h5", label: "移动 H5 / 企业 WebView", hint: "Beta · Vant · 含 wl-mbase 集成配置" },
       { value: "advanced", label: "更多架构", hint: "Monorepo、微前端、模块联邦" },
     ], initialValue: "robot-admin",
   }));
-  if (selected === "advanced") return selectAdvancedTemplate(available);
+  if (selected === "advanced") return selectAdvancedTemplate(available.filter(([, t]) => t.advanced));
   return { key: selected, ...all[selected] };
 }
 
 async function selectAdvancedTemplate(available: [string, TemplateConfig][]): Promise<SelectedTemplate> {
   const selected = answer(await p.select({
-    message: "选择项目架构",
+    message: "选择项目架构", summary: "项目架构",
     options: available.map(([key, template]) => ({
       value: key, label: template.name.replace(/\s*完整版$/, ""),
       hint: `${template.status === "beta" ? "Beta · " : ""}${template.description}`,
@@ -146,13 +173,15 @@ async function handleProjectName(name: string | undefined, template: SelectedTem
     placeholder: defaultName,
     defaultValue: defaultName,
     validate: (input) => validateProjectName(input?.trim() || defaultName).errors[0],
-  })).trim();
+  })).trim() || defaultName;
 }
 
 async function configureProject(name: string, options: CreateOptions, template: SelectedTemplate): Promise<ProjectConfig> {
-  const title = options.title?.trim() || (options.yes ? name : answer(await p.text({
-    message: "产品名称（用于应用标题）", placeholder: name, defaultValue: name,
-  })).trim());
+  const platform = platformOf(template);
+  const defaultTitle = platform === "pc" ? "Robot Admin" : platform === "h5" ? "Robot H5" : name;
+  const title = options.title?.trim() || (options.yes ? defaultTitle : answer(await p.text({
+    message: "产品名称（写入项目配置）", summary: "产品名称", defaultValue: defaultTitle,
+  })).trim() || defaultTitle);
   if (Array.from(title).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
     throw new Error("产品名称请使用单行文字，不要包含换行或控制字符。");
   }
@@ -160,28 +189,31 @@ async function configureProject(name: string, options: CreateOptions, template: 
   if (required && options.packageManager && options.packageManager !== required) {
     throw new Error(`${template.name} 使用 ${required}，不能选择 ${options.packageManager}。请移除 --package-manager 或指定 ${required}。`);
   }
-  const available = detectPackageManager();
+  const fixedManager = required || options.packageManager;
+  const available = fixedManager ? [fixedManager] : detectPackageManager();
   let packageManager: PackageManager = required || options.packageManager || available[0] || "npm";
   let initGit = options.git !== false;
   let installDeps = !options.skipInstall;
   let description = options.description?.trim() || "";
   let author = options.author?.trim() ?? getGitUser();
-  if (!options.yes) {
+  const canCustomize = installDeps || initGit || (!fixedManager && available.length > 1)
+    || options.description === undefined || options.author === undefined;
+  if (!options.yes && canCustomize) {
     p.log.info(required
       ? `模板使用 ${required}${template.runtime?.packageManagerVersion ? ` ${template.runtime.packageManagerVersion}` : ""}，已自动匹配。`
       : `默认使用 ${packageManager} 安装依赖。`);
     const mode = answer(await p.select({
-      message: "如何完成初始化？",
+      message: "如何完成初始化？", summary: "初始化",
       options: [
         { value: "quick", label: "使用默认设置", hint: `${installDeps ? `${packageManager} 安装依赖` : "跳过安装"} · ${initGit ? "Git main 分支" : "不初始化 Git"}` },
-        { value: "files", label: "先生成项目文件", hint: "跳过依赖安装，稍后按指引启动" },
-        { value: "custom", label: "调整初始化设置", hint: "安装方式、Git、描述与作者" },
+        ...(!options.skipInstall ? [{ value: "files", label: "先生成项目文件", hint: "跳过依赖安装，稍后按指引启动" }] : []),
+        { value: "custom", label: "调整初始化设置", hint: "调整未指定的选项，命令行参数保持不变" },
       ], initialValue: "quick",
     }));
     if (mode === "files") installDeps = false;
     if (mode === "custom") {
       if (!options.skipInstall) installDeps = answer(await p.confirm({ message: "现在安装依赖？", initialValue: true }));
-      if (!required && !options.packageManager) packageManager = answer(await p.select({
+      if (!fixedManager && available.length > 1) packageManager = answer(await p.select({
         message: "包管理器", options: available.map((manager) => ({ value: manager, label: manager })), initialValue: packageManager,
       }));
       if (options.git !== false) initGit = answer(await p.confirm({ message: "初始化 Git main 分支并创建首次提交？", initialValue: true }));
@@ -189,8 +221,14 @@ async function configureProject(name: string, options: CreateOptions, template: 
       author = options.author ?? answer(await p.text({ message: "作者（可选）", placeholder: "回车使用 Git 用户名", defaultValue: author }));
     }
   }
-  const config = { title, initGit, installDeps, packageManager, description, author };
-  checkInstallAvailability(template, config);
+  const config: ProjectConfig = { title, initGit, installDeps, packageManager, description, author };
+  if (template.key === "robot-h5") {
+    config.h5Deploy = options.h5Deploy;
+    if (options.standards === false) config.standards = false;
+  }
+  // A new manifest may require a different version. Only the downloaded
+  // template can decide whether to skip a requested installation.
+  if (options.dryRun) checkInstallAvailability(template, config);
   return config;
 }
 
@@ -205,7 +243,8 @@ function checkInstallAvailability(template: SelectedTemplate, config: ProjectCon
   const version = getPackageManagerVersion(config.packageManager);
   const range = required ? template.runtime?.packageManagerVersion : undefined;
   if (!version || !isVersionSupported(version, range)) {
-    p.log.warn(`${config.packageManager}${version ? ` ${version}` : " 未安装"}${range ? `，模板要求 ${range}` : ""}。将先生成文件，完成页会提供安装指引。`);
+    const advice = template.key === "custom" ? "请先安装符合要求的包管理器。" : `运行 robot doctor -t ${template.key} 查看安装建议。`;
+    p.log.warn(`${config.packageManager}${version ? ` ${version}` : " 未安装"}${range ? `，模板要求 ${range}` : ""}。将跳过依赖安装。${advice}`);
     config.installDeps = false;
   }
 }
@@ -213,24 +252,30 @@ function checkInstallAvailability(template: SelectedTemplate, config: ProjectCon
 function showCreationPlan(name: string, template: SelectedTemplate, config: ProjectConfig, options: CreateOptions, selection?: TrimSelection): void {
   const lines = [
     `产品名称  ${config.title}`,
+    template.key === "robot-admin" || template.key === "robot-h5"
+      ? `品牌展示  ${options.brand === false ? "保留模板原样" : "兼容时同步至登录页和加载页"}` : "",
     `项目目录  ${path.resolve(name)}`,
-    `项目模板  ${template.name}${template.status === "beta" ? " · Beta" : ""}`,
+    config.h5Deploy ? `默认部署  ${config.h5Deploy === "standalone" ? "独立应用" : "宿主集成"} · 本地开发保持演示模式` : "",
+    config.standards === false ? "提交工具  不启用模板 Git 工具，保留代码检查" : "",
+    `项目模板  ${template.name.replace(/\s*完整版$/, "")}${template.status === "beta" ? " · Beta" : ""}`,
     selection ? `用途预设  ${getTrimSummary(selection)}` : "",
     `运行要求  Node ${template.runtime?.node || "以下载后的 package.json 为准"}`,
     `包管理器  ${config.packageManager}${template.runtime?.packageManagerVersion ? ` ${template.runtime.packageManagerVersion}` : ""}`,
     `初始化    ${config.initGit ? "Git main 分支" : "不初始化 Git"} · ${config.installDeps ? "安装依赖" : "跳过依赖安装"}`,
-    `模板来源  ${template.repoUrl}${template.branch ? ` #${template.branch}` : ""}`,
-    `缓存策略  ${options.noCache ? "重新下载，忽略缓存" : "优先有效缓存，过期后刷新"}`,
+    `模板来源  ${template.repoUrl}${!options.ref && template.branch ? ` #${template.branch}` : ""}`,
+    options.ref ? `固定版本  ${options.ref} · 仅接受指定版本` : "",
+    !options.ref && template.giteeUrl ? "备用来源  Gitee 镜像，可能落后于主仓库" : "",
+    `缓存策略  ${options.noCache ? "重新下载，不读写缓存" : options.ref ? "按完整提交号匹配" : "先核对远端提交，有更新再下载"}`,
   ].filter(Boolean);
   p.note(lines.join("\n"), options.dryRun ? "创建计划 · 预览" : "创建计划");
   const guidance = getProjectGuidance(template, config);
   if (guidance.length) p.note(guidance.join("\n"), "开始前了解");
-  if (options.dryRun) p.log.info("执行时会读取下载后的真实运行契约；版本不兼容会在写入项目之前停止。");
+  if (options.dryRun) p.log.info("实际创建时会按下载的模板重新核对运行环境。");
 }
 
 async function executeCreation(name: string, selectedTemplate: SelectedTemplate, config: ProjectConfig, options: CreateOptions, selection?: TrimSelection): Promise<boolean> {
   const projectPath = path.resolve(name);
-  const spinner = ora({ text: "准备项目…", color: "cyan" }).start();
+  const spinner = ora({ text: "准备项目…", color: "cyan", isSilent: !process.stdout.isTTY }).start();
   const controller = new AbortController();
   const onInterrupt = () => controller.abort(new Error("已取消创建"));
   const checkCancelled = () => { if (controller.signal.aborted) throw new CreationCancelled(); };
@@ -250,7 +295,7 @@ async function executeCreation(name: string, selectedTemplate: SelectedTemplate,
       backupPath = path.join(path.dirname(projectPath), `.${name.slice(0, 80)}.robot-backup-${randomUUID()}`);
       spinner.start("先下载并校验模板，现有目录暂不改动…");
     }
-    downloaded = await downloadTemplate(template, { spinner, noCache: options.noCache, signal: controller.signal });
+    downloaded = await downloadTemplate(template, { spinner, noCache: options.noCache, signal: controller.signal, ref: options.ref });
     template = await resolveDownloadedTemplateRuntime(downloaded.path, template);
     checkInstallAvailability(template, config);
     checkCancelled();
@@ -268,7 +313,9 @@ async function executeCreation(name: string, selectedTemplate: SelectedTemplate,
     checkCancelled();
     if (template.initializer) await runTemplateInitializer(projectPath, name, template, config, spinner, controller.signal);
     checkCancelled();
-    await writeProjectGuide(projectPath, name, template, config, downloaded, selection);
+    const caps = await readCapabilities(projectPath, template, (await fs.readJson(path.join(projectPath, "package.json"))).scripts);
+    const branding = await applyBrand(projectPath, caps, config.title || name, options.brand);
+    const guide = await writeProjectGuide(projectPath, name, template, config, downloaded, selection, { caps, branding });
     checkCancelled();
     let gitInitialized = false;
     if (config.initGit) {
@@ -285,34 +332,32 @@ async function executeCreation(name: string, selectedTemplate: SelectedTemplate,
       installed = await installDependencies(projectPath, undefined, config.packageManager, controller.signal);
       spinner.start("整理启动指引…");
     }
-    if (backupPath) {
-      const completedBackup = backupPath;
-      backupPath = undefined;
-      if (installed === false) {
-        p.log.warn(`新项目已保留，原目录备份位于 ${completedBackup}。确认安装成功后可手动删除备份。`);
-      } else {
-        await fs.remove(completedBackup).catch(() => p.log.warn(`旧目录备份保留在 ${completedBackup}，可在确认新项目后手动删除。`));
-      }
+    spinner.stop();
+    if (backupPath) p.log.warn(`原目录备份位于 ${backupPath}。确认新项目正常后可手动清理。`);
+    if (downloaded.freshness === "offline")
+      p.log.warn(`未能核对远端版本，正在使用 ${downloaded.cachedAt} 的缓存。需要最新模板时请联网加 --no-cache 重试。`);
+    if (downloaded.freshness === "unverified")
+      p.log.warn("当前来源无法核实主仓库提交。需要精确复现时，请用 --ref 指定完整提交号。");
+    const failed = installed === false;
+    if (caps.warning) p.log.warn(caps.warning);
+    if (branding === "unavailable") p.log.warn("当前模板的品牌结构无法安全识别，已保留原有展示。请查看 ROBOT_PROJECT.md。");
+    if (failed) {
+      p.log.warn("项目文件已生成，依赖安装需要重试。");
+      process.exitCode = 1;
+    } else {
+      console.log("\n  " + chalk.greenBright.bold("✓ 项目已生成") + "  " + chalk.bold(name));
     }
-    spinner.succeed(installed === false ? "项目文件已生成，依赖安装需要重试" : "项目文件已准备好");
-    const start = await getProjectStartCommand(projectPath, template, config.packageManager);
+    if (config.initGit && !gitInitialized) p.log.warn("首次提交未完成，请检查 Git 身份与仓库状态。");
     p.note([
-      `cd ${name}`, ...(installed === true ? [] : [`${config.packageManager} install`]),
-      start || "按 README 与 package.json 选择项目运行方式（未声明 dev/start）。",
-    ].join("\n"), "下一步 · 启动项目");
-    p.note([
-      `目录  ${projectPath}`,
       `来源  ${downloaded.source || template.repoUrl}${downloaded.fromCache ? " · 缓存" : ""}`,
-      `提交  ${downloaded.revision ? downloaded.revision.slice(0, 12) : "未提供（归档下载或旧缓存）"}`,
-      `Git   ${gitInitialized ? "main 分支，已创建首次提交" : config.initGit ? "首次提交未完成，请检查 Git 身份配置" : "未初始化"}`,
-      `依赖  ${installed === true ? "安装完成" : installed === false ? "安装失败，项目文件已保留" : "未安装"}`,
-      "指引  ROBOT_PROJECT.md · 项目配置、检查命令与接入事项",
-      "状态  已生成项目文件，尚未验证正式接口与部署环境",
-    ].join("\n"), "创建结果");
-    const guidance = getProjectGuidance(template, config);
-    if (guidance.length) p.note(guidance.join("\n"), "首次运行提示");
-    if (installed === false) process.exitCode = 1;
-    p.outro(installed === false ? "按上方命令重试安装后即可继续。" : "准备就绪，从第一条启动命令开始。");
+      ...(downloaded.freshness ? [`版本  ${freshnessLabel[downloaded.freshness]}${downloaded.ref ? " · " + downloaded.ref : ""}`] : []),
+      `提交  ${downloaded.revision?.slice(0, 12) || "未提供（归档下载或旧缓存）"}`,
+      `Git   ${gitInitialized ? "main 分支，已创建首次提交" : config.initGit ? "首次提交未完成" : "已跳过"}`,
+      `依赖  ${installed === true ? "安装完成" : failed ? "安装失败，项目文件已保留" : "未安装"}`,
+    ].join("\n"), "创建记录");
+    p.startup(guide, name, installed === true);
+    const launcher = process.env.npm_command === "exec" ? "npx @agile-team/robot-cli@latest" : "robot";
+    p.outro(`项目内运行 ${launcher} info --start 可回看指引，详细配置见 ROBOT_PROJECT.md。`);
     return installed !== false;
   } catch (error) {
     if (projectCreated && !generationComplete) await fs.remove(projectPath).catch(() => {});
@@ -335,11 +380,11 @@ async function executeCreation(name: string, selectedTemplate: SelectedTemplate,
   }
 }
 
-async function processProjectConfig(projectPath: string, name: string, template: SelectedTemplate, config: ProjectConfig): Promise<void> {
+export async function processProjectConfig(projectPath: string, name: string, template: SelectedTemplate, config: ProjectConfig): Promise<void> {
   const pkgPath = path.join(projectPath, "package.json");
   const pkg = await fs.readJson(pkgPath);
   pkg.name = name;
-  pkg.description = config.description || `基于 ${template.name} 创建的项目`;
+  pkg.description = config.description || `基于 ${template.name.replace(/\s*完整版$/, "")} 创建的项目`;
   if (config.author) pkg.author = config.author;
   else delete pkg.author;
   delete pkg.repository;
@@ -354,7 +399,11 @@ async function processProjectConfig(projectPath: string, name: string, template:
     const envPath = path.join(projectPath, "envs/.env");
     if (await fs.pathExists(envPath)) {
       const env = await fs.readFile(envPath, "utf8");
-      const title = JSON.stringify(config.title).replace(/\$/g, "\\$");
+      // Vite's dotenv parser does not preserve embedded double quotes. The
+      // brand JSON retains the exact original display text, including HTML.
+      const title = /["\\]/.test(config.title) && !config.title.includes("'")
+        ? "'" + config.title.replace(/\$/g, "\\$") + "'"
+        : JSON.stringify(config.title).replace(/\$/g, "\\$");
       await fs.writeFile(envPath, env.replace(/^VITE_APP_TITLE\s*=.*$/m, () => `VITE_APP_TITLE=${title}`));
     }
   }

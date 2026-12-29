@@ -160,9 +160,9 @@ describe("downloadTemplate", () => {
     const downloaded = await downloadTemplate({ repoUrl: "https://github.com/user/repo", giteeUrl: "https://gitee.com/user/repo" }, { noCache: true });
     try {
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      expect(fetchMock.mock.calls[0][0]).toContain("gitee.com");
-      expect(fetchMock.mock.calls[1][0]).toContain("codeload.github.com");
-      expect(downloaded.source).toBe("HTTP/codeload.github.com");
+      expect(fetchMock.mock.calls[0][0]).toContain("codeload.github.com");
+      expect(fetchMock.mock.calls[1][0]).toContain("api.github.com");
+      expect(downloaded.source).toBe("HTTP/api.github.com");
       expect(await fs.pathExists(path.join(downloaded.path, "package.json"))).toBe(true);
     } finally { await fs.remove(downloaded.cleanupPath!); }
   });
@@ -275,10 +275,11 @@ describe("downloadTemplate", () => {
 
     try {
       const downloaded = await downloadTemplate(
-        { repoUrl: repository, branch: "main" },
+        { repoUrl: repository, branch: "main", giteeUrl: path.join(root, "missing-mirror") },
         { noCache: true },
       );
       expect(downloaded.cleanupPath).toBe(downloaded.path);
+      expect(vi.mocked(spawn).mock.calls.flat(2)).not.toContain(path.join(root, "missing-mirror"));
       expect(downloaded.revision).toBe(execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).trim());
       expect(await fs.pathExists(path.join(downloaded.path, "package.json"))).toBe(
         true,
@@ -289,7 +290,7 @@ describe("downloadTemplate", () => {
     }
   }, 15_000);
 
-  it("refreshes expired caches and returns cache provenance for a fresh hit", async () => {
+  it("refreshes even a warm cache, pins old versions in isolation and marks offline fallback", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "robot-cache-test-"));
     const repository = path.join(root, "repository");
     await fs.ensureDir(repository);
@@ -305,20 +306,38 @@ describe("downloadTemplate", () => {
       await fs.remove(first.cleanupPath!);
       const cached = await downloadTemplate({ repoUrl: repository });
       expect(cached.fromCache).toBe(true);
+      expect(cached.freshness).toBe("verified");
       expect(cached.cleanupPath).toBeUndefined();
       expect(cached.source).toContain(repository);
       expect(cached.cachedAt).toBeDefined();
       expect(cached.revision).toMatch(/^[a-f0-9]{40}$/);
       const indexPath = path.join(cacheHome, ".robot-cli", "cache", "index.json");
       const index = await fs.readJson(indexPath);
-      index.entries[getCacheKey(repository)].downloadedAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+      index.entries[getCacheKey(repository)].source = "Gitee: https://gitee.com/user/mock";
       await fs.writeJson(indexPath, index);
+      const canonical = await downloadTemplate({ repoUrl: repository, giteeUrl: path.join(root, "mirror") });
+      expect(canonical.fromCache).toBe(false);
+      expect(canonical.source).toContain(repository);
+      await fs.remove(canonical.cleanupPath!);
+      execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "tag", "-a", "v1.0.0", "-m", "old version"], { cwd: repository });
       await fs.writeJson(path.join(repository, "package.json"), { name: "cached-v2" });
       commit();
       const refreshed = await downloadTemplate({ repoUrl: repository });
       expect(refreshed.fromCache).toBe(false);
       expect((await fs.readJson(path.join(refreshed.path, "package.json"))).name).toBe("cached-v2");
       await fs.remove(refreshed.cleanupPath!);
+      const tagged = await downloadTemplate({ repoUrl: repository }, { ref: "v1.0.0" });
+      expect(tagged).toMatchObject({ freshness: "pinned", revision: first.revision, ref: "v1.0.0" });
+      expect((await fs.readJson(path.join(tagged.path, "package.json"))).name).toBe("cached-v1");
+      await fs.remove(tagged.cleanupPath!);
+      const pinned = await downloadTemplate({ repoUrl: repository }, { ref: first.revision, noCache: true });
+      expect(pinned).toMatchObject({ revision: first.revision, fromCache: false });
+      await fs.remove(pinned.cleanupPath!);
+      const cachedPin = await downloadTemplate({ repoUrl: repository }, { ref: first.revision });
+      expect(cachedPin).toMatchObject({ revision: first.revision, fromCache: true, freshness: "pinned" });
+      expect((await downloadTemplate({ repoUrl: repository })).revision).toBe(refreshed.revision);
+      await expect(downloadTemplate({ repoUrl: repository }, { ref: "main" })).rejects.toThrow("未切换");
+      await expect(downloadTemplate({ repoUrl: repository }, { ref: "f".repeat(40) })).rejects.toThrow("未切换");
       const offlineIndex = await fs.readJson(indexPath);
       offlineIndex.entries[getCacheKey(repository)].downloadedAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
       await fs.writeJson(indexPath, offlineIndex);
@@ -326,7 +345,14 @@ describe("downloadTemplate", () => {
       vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
       const offline = await downloadTemplate({ repoUrl: repository });
       expect(offline.fromCache).toBe(true);
+      expect(offline.freshness).toBe("offline");
       expect((await fs.readJson(path.join(offline.path, "package.json"))).name).toBe("cached-v2");
     } finally { await fs.remove(root); }
+  }, 15_000);
+
+  it.each(["", "--help", "a123456", "HEAD~1", "refs/heads/main", "foo/../bar", "v1\n", ".git", "a.lock", "x y"])("rejects ambiguous or unsafe --ref %j before network", async ref => {
+    const previous = vi.mocked(spawn).mock.calls.length;
+    await expect(downloadTemplate({ repoUrl: "https://example.invalid/repo" }, { ref })).rejects.toThrow("--ref");
+    expect(vi.mocked(spawn).mock.calls.length).toBe(previous);
   });
 });

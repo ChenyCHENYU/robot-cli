@@ -5,10 +5,13 @@ import path from "node:path";
 
 const ui = vi.hoisted(() => ({
   text: vi.fn(), select: vi.fn(), confirm: vi.fn(),
-  intro: vi.fn(), outro: vi.fn(), note: vi.fn(),
+  intro: vi.fn(), outro: vi.fn(), note: vi.fn(), startup: vi.fn(),
   log: { step: vi.fn(), info: vi.fn(), warn: vi.fn(), success: vi.fn() },
 }));
-vi.mock("@clack/prompts", () => ({ ...ui, isCancel: (value: unknown) => typeof value === "symbol" }));
+vi.mock("../src/interaction", async load => ({
+  ...await load<typeof import("../src/interaction")>(), ...ui,
+  isCancel: (value: unknown) => typeof value === "symbol",
+}));
 vi.mock("../src/download", () => ({ downloadTemplate: vi.fn() }));
 vi.mock("../src/template-runtime", async (load) => {
   const actual = await load<typeof import("../src/template-runtime")>();
@@ -95,13 +98,79 @@ describe("project creation", () => {
       projectName: "my-app", title: "设备管理平台", template: { id: "robot-admin", version: "2.7.0", revision: "1234567890abcdef1234567890abcdef12345678" },
     });
     expect(await fs.readFile(path.join(project, "ROBOT_PROJECT.md"), "utf8")).toContain("bun run type-build");
+    expect(await fs.readFile(path.join(project, "ROBOT_PROJECT.md"), "utf8")).not.toContain("Robot Admin 完整版");
     expect(await fs.readFile(path.join(project, "README.md"), "utf8")).toContain("Template documentation");
     expect(downloadTemplate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ noCache: true }));
     expect(installDependencies).not.toHaveBeenCalled();
   });
 
+  it.each(["https://account:secret@host.invalid/repo", "https://secret@host.invalid/repo", "https://host.invalid/repo?token=secret", "https://host.invalid/repo#secret", "git@host.invalid:org/repo?secret"])("rejects credentials or URL parameters before displaying the plan (%s)", async from => {
+    await expect(createProject("my-app", { yes: true, from })).rejects.toThrow("不含凭据");
+    expect(ui.note).not.toHaveBeenCalled();
+    expect(downloadTemplate).not.toHaveBeenCalled();
+  });
+
+  it.each(["git@host.invalid:org/repo.git", "ssh://git@host.invalid:2222/org/repo.git"])("allows credential-free SSH repositories (%s)", async from => {
+    await createProject("my-app", { yes: true, from, dryRun: true });
+    expect(ui.note.mock.calls.flat().join("\n")).toContain(from);
+  });
+
+  it("warns about a collision during preview without touching the target", async () => {
+    await fs.outputFile(path.join(root, "my-app/keep.txt"), "original");
+    await createProject("my-app", { yes: true, dryRun: true });
+    expect(ui.log.warn).toHaveBeenCalledWith(expect.stringContaining("不会覆盖"));
+    expect(await fs.readFile(path.join(root, "my-app/keep.txt"), "utf8")).toBe("original");
+    expect(downloadTemplate).not.toHaveBeenCalled();
+  });
+
+  it("uses safe default names for whitespace-only input", async () => {
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    ui.text.mockResolvedValue("  ");
+    ui.select.mockResolvedValue("quick");
+    await createProject(undefined, { template: "robot-admin", preset: "full", dryRun: true });
+    expect(ui.note.mock.calls[0][0]).toContain(path.join(root, "my-admin-app"));
+    expect(ui.note.mock.calls[0][0]).toContain("产品名称  Robot Admin");
+  });
+
+  it.each([["robot-admin", "Robot Admin"], ["robot-h5", "Robot H5"]])("preserves the %s brand when no title is given", async (template, original) => {
+    await createProject("my-app", { yes: true, template, dryRun: true });
+    expect(ui.note.mock.calls[0][0]).toContain("产品名称  " + original);
+  });
+
+  it.each([{ h5Deploy: "standalone" as const }, { standards: false }])("rejects H5-only options on PC %j", async flags => {
+    await expect(createProject("my-app", { ...flags, yes: true })).rejects.toThrow("仅用于 robot-h5");
+    expect(downloadTemplate).not.toHaveBeenCalled();
+  });
+
+  it("passes a tag to the download and records the actual template commit", async () => {
+    const revision = "a".repeat(40);
+    vi.mocked(downloadTemplate).mockResolvedValueOnce({ path: source, ref: "v2.7.0", revision, freshness: "pinned" });
+    expect(await createProject("my-app", { yes: true, preset: "full", git: false, skipInstall: true, ref: "v2.7.0" })).toBe(true);
+    expect(downloadTemplate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ ref: "v2.7.0" }));
+    expect(await fs.readJson(path.join(root, "my-app/.robot-cli/project.json"))).toMatchObject({
+      template: { branch: null, ref: "v2.7.0", revision }, download: { freshness: "pinned" },
+    });
+    expect(await fs.readFile(path.join(root, "my-app/ROBOT_PROJECT.md"), "utf8")).toContain("已锁定版本");
+  });
+
+  it("allows noninteractive PC customization without extra prompts", async () => {
+    await createProject("my-app", { yes: true, keep: "dashboard,sys-manage", preset: "custom", dryRun: true, brand: false });
+    const plan = ui.note.mock.calls[0][0];
+    expect(plan).toContain("自定义（保留分析仪表盘、系统管理）");
+    expect(plan).toContain("保留模板原样");
+    expect(plan).not.toContain("登录页 3D 背景");
+    expect(ui.select).not.toHaveBeenCalled();
+    expect(downloadTemplate).not.toHaveBeenCalled();
+  });
+
+  it.each([{ template: "robot-h5" }, { template: "robot-monorepo" }, { from: "https://example.invalid/team/example" }, { preset: "lite" as const }])("rejects conflicting --keep before downloading %j", async args => {
+    await expect(createProject("my-app", { ...args, yes: true, keep: "demo" })).rejects.toThrow("--keep");
+    expect(downloadTemplate).not.toHaveBeenCalled();
+  });
+
   it("rejects an unknown template before asking questions or downloading", async () => {
     await expect(createProject("my-app", { yes: true, template: "typo" })).rejects.toThrow("不存在");
+    await expect(createProject("my-app", { yes: true, template: "constructor" })).rejects.toThrow("不存在");
     expect(downloadTemplate).not.toHaveBeenCalled();
     expect(ui.text).not.toHaveBeenCalled();
   });
@@ -118,17 +187,19 @@ describe("project creation", () => {
     expect(downloadTemplate).not.toHaveBeenCalled();
   });
 
-  it("can replace a valid long project name without exceeding filesystem backup-name limits", async () => {
+  it.each([true, false])("preserves the old directory after replacement (skipInstall=%s)", async skipInstall => {
     const name = "a".repeat(214);
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
     await fs.outputFile(path.join(root, name, "keep.txt"), "original");
     ui.select.mockResolvedValue("quick");
     ui.confirm.mockResolvedValue(true);
     expect(await createProject(name, {
-      template: "robot-admin", preset: "full", skipInstall: true, git: false, title: "Test",
+      template: "robot-admin", preset: "full", skipInstall, git: false, title: "Test",
     })).toBe(true);
     expect(await fs.pathExists(path.join(root, name, "package.json"))).toBe(true);
-    expect((await fs.readdir(root)).some((entry) => entry.includes("robot-backup"))).toBe(false);
+    const backup = (await fs.readdir(root)).find(entry => entry.includes("robot-backup"));
+    expect(await fs.readFile(path.join(root, backup!, "keep.txt"), "utf8")).toBe("original");
+    expect(ui.log.warn.mock.calls.flat().join("\n")).toContain(backup);
   });
 
   it("does not wait for hidden prompts when output is redirected", async () => {
@@ -246,7 +317,7 @@ describe("project creation", () => {
     expect(guide).toContain("npm run test");
     expect(guide).not.toContain("run dev");
     expect(guide).not.toContain("run build");
-    expect(ui.note.mock.calls.flat().join("\n")).toContain("npm run start");
+    expect(ui.startup.mock.calls.at(-1)?.[0].start).toBe("npm run start");
   });
 
   it("does not invent startup or check commands when the downloaded package has none", async () => {

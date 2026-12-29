@@ -243,10 +243,6 @@ export async function installDependencies(
     console.log(chalk.yellow(signal?.aborted ? "依赖安装已取消，项目文件已保留" : "自动安装依赖失败"));
     console.log(chalk.dim(`   错误: ${(error as Error).message}`));
     console.log();
-    console.log(chalk.blue("请手动安装:"));
-    console.log(chalk.cyan(`   cd ${path.basename(projectPath)}`));
-    console.log(chalk.cyan(`   ${packageManager} install`));
-    console.log();
     return false;
   }
 }
@@ -323,7 +319,6 @@ export function printProjectStats(stats: ProjectStats): void {
     lines.push(`${chalk.dim("类型")}  ${typeParts.join(chalk.dim("  |  "))}`);
   }
 
-  // 使用 @clack/prompts 的 note 风格输出框
   const bar = chalk.dim("─".repeat(60));
   console.log(bar);
   console.log(chalk.bold("  项目概况"));

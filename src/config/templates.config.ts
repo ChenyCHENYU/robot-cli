@@ -141,7 +141,7 @@ export const TEMPLATE_CATEGORIES: TemplateCategories = {
                 runtime: {
                   node: "^22.13.0 || ^24.0.0",
                   packageManager: "pnpm",
-                  packageManagerVersion: "^11.8.0",
+                  packageManagerVersion: "11.8.0",
                 },
                 initializer: {
                   manifestPath: "template.manifest.json",

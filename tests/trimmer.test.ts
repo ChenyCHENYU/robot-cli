@@ -17,6 +17,46 @@ const read = (file: string) => fs.readFile(path.join(root, file), "utf8");
 const exists = (file: string) => fs.pathExists(path.join(root, file));
 const write = (file: string, content: string) =>
   fs.outputFile(path.join(root, file), content);
+const interactiveLogin = `<template>
+  <div @pointermove="followPointer">
+    <div class="spline-background">
+      <Spline v-if="robotState !== 'off'" :scene="robotScene"
+        :paused="loading || captchaVisible || page.companyLoading"
+        @load="robotState = 'ready'" @error="robotState = 'off'" />
+      <img class="spline-poster" src="@/assets/images/login-robot.webp" />
+      <img v-if="!reduceMotion" ref="gaze" class="spline-gaze" />
+    </div>
+    <NButton v-if="robotState === 'off'" class="robot-toggle"
+      @click="robotState = 'loading'">开启 3D 互动</NButton>
+    <C_Login :captcha-provider="provider" :captcha-verifier="verify"
+      :require-captcha-server-verification="required"
+      @captcha-visible-change="captchaVisible = $event"
+      @submit="submitLogin" />
+    <NButton @click="restartIdentityVerification">重新验证账号</NButton>
+  </div>
+</template>
+<script setup lang="ts">
+import { browserNavigator } from '@/config/heavyPages'
+import Spline from './components/Spline.vue'
+import robotScene from '@/assets/images/login-robot.splinecode?url'
+const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+const robotState = ref<'off' | 'loading' | 'ready'>('off')
+watchEffect(() => {
+  robotState.value = reduceMotion.value || browserNavigator?.connection?.saveData
+    ? 'off' : 'loading'
+})
+const captchaVisible = ref(false)
+const gaze = useTemplateRef<HTMLImageElement>('gaze')
+function followPointer() {
+  if (robotState.value === 'ready' || !gaze.value) return
+  gaze.value.style.animation = 'none'
+}
+watchPostEffect(() => {
+  if (robotState.value === 'loading' && !captchaVisible.value) return
+  preloadAuthenticatedShell()
+})
+</script>`;
+
 const files: Record<string, string> = {
   "src/main.ts": `import App from './App.vue'
 import { createDirectives } from '@robot-admin/directives'
@@ -352,6 +392,165 @@ describe("checked AST trimming", () => {
       executeTrimming(root, { mode: "custom", groupsToTrim: ["spline-3d"] }),
     ).rejects.toThrow("仍使用 3D 背景绑定");
     expect(await read("src/views/login/index.vue")).toBe(login);
+  });
+
+  it("trims the 2.7 scene, toggle and Vite plugin but keeps login, captcha, poster and warmup", async () => {
+    const file = "src/views/login/index.vue";
+    const plugin = "src/config/vite/viteSplineRuntimePlugin.ts";
+    await write(file, interactiveLogin);
+    await write("src/assets/images/login-robot.splinecode", "scene");
+    await write(
+      plugin,
+      "export const createSplineRuntimePlugin = () => '@splinetool/runtime'",
+    );
+    await write(
+      "vite.config.ts",
+      `import { createSplineRuntimePlugin } from './${plugin}'
+  export default {plugins: [vue(), createSplineRuntimePlugin(), anotherPlugin()]}`,
+    );
+    const pkg = JSON.parse(await read("package.json"));
+    pkg.dependencies["@splinetool/modelling-wasm"] = "1.12.98";
+    await write("package.json", JSON.stringify(pkg));
+    await executeTrimming(root, getPresetSelection("lite"));
+    const login = await read(file);
+    expectVueValid(login);
+    expect(login).not.toMatch(
+      /Spline|robotScene|robotState|robot-toggle|captchaVisible|browserNavigator/,
+    );
+    for (const part of [
+      'class="spline-poster"',
+      'class="spline-gaze"',
+      "if (!gaze.value) return",
+      "preloadAuthenticatedShell()",
+      ':captcha-provider="provider"',
+      ':captcha-verifier="verify"',
+      ':require-captcha-server-verification="required"',
+      '@submit="submitLogin"',
+      '@click="restartIdentityVerification"',
+    ])
+      expect(login).toContain(part);
+    expect(await exists("src/assets/images/login-robot.splinecode")).toBe(false);
+    expect(await exists(plugin)).toBe(false);
+    expect(await read("vite.config.ts")).toContain("anotherPlugin()");
+    expect(await read("vite.config.ts")).not.toContain("Spline");
+    expect(await read("package.json")).not.toContain("@splinetool/");
+    await executeTrimming(root, getPresetSelection("lite"));
+    expect(await read(file)).toBe(login);
+  });
+
+  it("preserves a real captcha visibility callback and rejects unknown scene side effects", async () => {
+    const file = "src/views/login/index.vue";
+    const login = interactiveLogin.replace(
+      "captchaVisible = $event",
+      "verifyCaptchaVisibility",
+    );
+    const changed = login.replace(
+      "watchEffect(() => {",
+      "watchEffect(() => {\n  auditLogin()\n",
+    );
+    await write(file, changed);
+    await expect(
+      executeTrimming(root, getPresetSelection("lite")),
+    ).rejects.toThrow("仍使用");
+    expect(await read(file)).toBe(changed);
+    expect(await exists("src/views/demo")).toBe(true);
+    await write(file, login);
+    await executeTrimming(root, { mode: "custom", groupsToTrim: ["spline-3d"] });
+    expect(await read(file)).toContain(
+      '@captcha-visible-change="verifyCaptchaVisibility"',
+    );
+    expect(await exists("src/views/demo")).toBe(true);
+  });
+
+  it("updates static routes and preview exceptions without losing auth or network controls", async () => {
+    const guard = "src/router/permission.ts";
+    const prefetch = "src/router/routePrefetch.ts";
+    const heavy = "src/config/heavyPages.ts";
+    await write(
+      "src/router/staticRoutes.ts",
+      files["src/router/publicRouter.ts"]!,
+    );
+    await write(
+      guard,
+      `import { isPreviewPath } from './previewRouter'
+  export function guard(to) {
+    if (isPreviewPath(to.path)) { setPageTitle(to.meta)
+      return true }
+    return authorize(to)
+  }`,
+    );
+    await write(
+      prefetch,
+      `import { isPreviewPath } from './previewRouter'
+  export const skips = path => path === '/login' || isPreviewPath(path) || !isDynamicRouterReady()`,
+    );
+    await write(
+      heavy,
+      `export const HEAVY_PAGES = [{routePath: '/demo', viewPath: '/demo/icon'}] as const
+  export const browserNavigator = globalThis.navigator
+  export const shouldPrefetchHeavyRoutes = () => !browserNavigator.connection?.saveData
+  export const DEV_WARMUP_FILES = ['./src/main.ts', './src/views/login/index.vue']`,
+    );
+    await executeTrimming(root, getPresetSelection("lite"));
+    expect(await read(guard)).toContain("return authorize(to)");
+    expect(await read(guard)).not.toContain("isPreviewPath");
+    expect(await read(prefetch)).toContain(
+      "path === '/login' || !isDynamicRouterReady()",
+    );
+    expect(await read("src/router/staticRoutes.ts")).not.toContain(
+      "previewRoutes",
+    );
+    expect(await read(heavy)).not.toContain("/demo");
+    expect(await read(heavy)).toContain("shouldPrefetchHeavyRoutes");
+    expect(await read(heavy)).toContain("browserNavigator.connection");
+    expect(await read(heavy)).toContain("./src/views/login/index.vue");
+  });
+
+  it("does not alter captcha state on a login page without a 3D scene", async () => {
+    const file = "src/views/login/index.vue";
+    const login = `<template>
+        <C_Login @captcha-visible-change="captchaVisible = $event" />
+        <p v-if="captchaVisible">验证码已打开</p>
+      </template><script setup>const captchaVisible = ref(false)</script>`;
+    await write(file, login);
+    await executeTrimming(root, getPresetSelection("lite"));
+    expect(await read(file)).toBe(login);
+  });
+
+  it("refuses a new preview guard instead of deleting an authorization check", async () => {
+    const file = "src/router/permission.ts";
+    const guard = `import { isPreviewPath } from './previewRouter'
+  export const allow = (to) => isPreviewPath(to.path) && authorize(to)`;
+    await write(file, guard);
+    await expect(
+      executeTrimming(root, getPresetSelection("lite")),
+    ).rejects.toThrow("仍使用预览路由");
+    expect(await read(file)).toBe(guard);
+    expect(await exists("src/router/previewRouter.ts")).toBe(true);
+    expect(await exists("src/views/demo")).toBe(true);
+  });
+
+  it("keeps business checks in suites shared with removed views", async () => {
+    const mixed = "tests/components/management-data.component.ts";
+    const demo = "tests/components/demo.component.ts";
+    const account = "tests/components/login-controller.component.ts";
+    await write(
+      mixed,
+      `import { useReport } from '@/views/dashboard/shared/useProjectReport'
+  import { user } from '@/views/sys-manage/user-manage/data'
+  test('dashboard', () => useReport())
+  test('account', () => user())`,
+    );
+    await write(
+      demo,
+      "import Demo from '@/views/demo/01-icon/index.vue'\ntest('demo', () => mount(Demo))",
+    );
+    await write(account, "test('login', () => login())");
+    await executeTrimming(root, getPresetSelection("lite"));
+    expect(await exists(demo)).toBe(false);
+    expect(await read(mixed)).not.toContain("useReport");
+    expect(await read(mixed)).toContain("test('account'");
+    expect(await read(account)).toBe("test('login', () => login())");
   });
 
   it("removes aliased multiline plugin calls without deleting unrelated statements", async () => {

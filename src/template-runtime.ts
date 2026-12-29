@@ -240,7 +240,7 @@ export async function runTemplateInitializer(
   projectPath: string,
   projectName: string,
   template: SelectedTemplate,
-  config: Pick<ProjectConfig, "description" | "title">,
+  config: Pick<ProjectConfig, "description" | "title" | "h5Deploy" | "standards">,
   spinner?: Ora,
   signal?: AbortSignal,
 ): Promise<TemplateManifest | null> {
@@ -250,6 +250,9 @@ export async function runTemplateInitializer(
 
   if (spinner) spinner.text = "校验模板契约...";
   const manifest = await loadAndValidateTemplateManifest(projectPath, template);
+  if ((config.standards === false || config.h5Deploy) &&
+      (template.key !== "robot-h5" || manifest?.id !== "mobile.robot-h5"))
+    throw new Error("当前模板未声明 Robot H5 初始化能力。");
 
   const replacements: Record<string, string> = {
     "{projectName}": projectName,
@@ -257,11 +260,29 @@ export async function runTemplateInitializer(
   };
   const args = initializer.args.map((arg) =>
     Object.entries(replacements).reduce(
-      (value, [token, replacement]) => value.replaceAll(token, replacement),
+      (value, [token, replacement]) => value.replaceAll(token, () => replacement),
       arg,
     ),
   );
+  if (config.standards === false) {
+    if (!Array.isArray(manifest?.features) || !manifest.features.some(f => f?.id === "git-standards" && f.required === false))
+      throw new Error("这个 H5 版本未声明可选的 Git 提交工具，请移除 --no-standards。");
+    args.push("--no-standards");
+  }
   if (spinner) spinner.text = `初始化模板 ${manifest?.name || template.name}...`;
   await executeInitializer(process.versions.bun ? "node" : process.execPath, args, projectPath, signal);
+  if (config.h5Deploy) {
+    const file = path.join(await fs.realpath(projectPath), "build", "app-profiles.json");
+    const unsupported = "H5 模板未提供指定的部署预设，请核对 build/app-profiles.json 或移除 --h5-deploy。";
+    if (await fs.realpath(file).catch(() => "") !== file || !(await fs.stat(file)).isFile()) throw new Error(unsupported);
+    const profiles = await fs.readJson(file);
+    if (!["standalone", "integrated"].includes(config.h5Deploy)
+      || !["standalone", "integrated"].includes(profiles?.defaultDeployment)
+      || typeof profiles.profiles?.[config.h5Deploy]?.home !== "string") throw new Error(unsupported);
+    if (profiles.defaultDeployment !== config.h5Deploy) {
+      profiles.defaultDeployment = config.h5Deploy;
+      await fs.writeJson(file, profiles, { spaces: 2 });
+    }
+  }
   return manifest;
 }

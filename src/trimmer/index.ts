@@ -1,6 +1,7 @@
+import { TOGGLES, keepOptions } from "../trim-options";
 import fs from "fs-extra";
 import path from "node:path";
-import * as p from "@clack/prompts";
+import * as p from "../interaction";
 import { babelParse, parse } from "@vue/compiler-sfc";
 import type { Ora } from "ora";
 import type { SelectedTemplate } from "../types";
@@ -12,34 +13,6 @@ export interface TrimSelection {
   groupsToTrim: string[];
 }
 
-const TOGGLES = [
-  { id: "demo", label: "组件演示与预览", hint: "示例页面及其菜单", lite: true },
-  { id: "dashboard", label: "分析仪表盘", hint: "分析与统计页面", lite: true },
-  {
-    id: "sys-manage",
-    label: "系统管理",
-    hint: "用户、角色、菜单和权限页面",
-    lite: false,
-  },
-  {
-    id: "iframe-about",
-    label: "外部页面与关于",
-    hint: "内嵌页面、项目介绍",
-    lite: true,
-  },
-  {
-    id: "spline-3d",
-    label: "登录页 3D 背景",
-    hint: "联网加载 Spline 场景",
-    lite: true,
-  },
-  {
-    id: "analytics",
-    label: "Vercel 访问统计",
-    hint: "保留后仍需显式配置才启用",
-    lite: true,
-  },
-] as const;
 const SHARED_RUNTIME = "保留认证、布局、国际化、共享工具及行业样例";
 
 export function isTrimmableTemplate(template: SelectedTemplate): boolean {
@@ -63,14 +36,27 @@ export function getPresetSelection(mode: "full" | "lite"): TrimSelection {
   return getTrimSelection(mode);
 }
 
-export async function selectTrimMode(): Promise<TrimSelection> {
-  const mode = await p.select<TrimMode>({
+export function keepSelection(value: string): TrimSelection {
+  const ids = value === "none" ? [] : value.split(",").map(item => item.trim());
+  if (ids.some(id => !TOGGLES.some(t => t.id === id))) {
+    throw new Error(`--keep 仅接受逗号分隔的 ${keepOptions}，或单独使用 none。`);
+  }
+  return { mode: "custom", groupsToTrim: TOGGLES.filter(t => !ids.includes(t.id)).map(t => t.id) };
+}
+
+export function keptGroups(selection: TrimSelection): string[] {
+  return TOGGLES.filter(t => !selection.groupsToTrim.includes(t.id)).map(t => t.id);
+}
+
+export async function selectTrimMode(preset?: "custom"): Promise<TrimSelection> {
+  const mode = preset ?? await p.select<TrimMode>({
     message: "如何开始这个 PC 项目？",
+    summary: "用途预设",
     options: [
       {
         value: "lite",
         label: "精简示例",
-        hint: "移除组件演示与 3D；保留系统管理和行业样例",
+        hint: "移除组件演示与 3D，保留系统管理和行业样例",
       },
       {
         value: "full",
@@ -84,34 +70,29 @@ export async function selectTrimMode(): Promise<TrimSelection> {
   if (p.isCancel(mode)) throw new CreationCancelled();
   if (mode !== "custom") return getTrimSelection(mode);
 
-  p.log.info(`${SHARED_RUNTIME}。空格切换，回车完成；可全部取消。`);
+  p.log.info(`${SHARED_RUNTIME}。以下选项可全部取消。`);
   const kept = await p.multiselect({
     message: "保留哪些内容？",
+    summary: "保留内容",
     options: TOGGLES.map((t) => ({
       value: t.id,
       label: t.label,
       hint: t.hint,
     })),
     initialValues: TOGGLES.filter((t) => !t.lite).map((t) => t.id),
-    required: false,
   });
   if (p.isCancel(kept)) throw new CreationCancelled();
-  return {
-    mode: "custom",
-    groupsToTrim: TOGGLES.filter((t) => !kept.includes(t.id)).map((t) => t.id),
-  };
+  return keepSelection(kept.join(",") || "none");
 }
 
 export function getTrimSummary(selection: TrimSelection): string {
   if (selection.mode === "full") return "完整演示（保留全部内容）";
   if (selection.mode === "lite")
-    return `精简示例（移除组件演示与 3D；${SHARED_RUNTIME}）`;
-  const removed = selection.groupsToTrim.map(
-    (id) => TOGGLES.find((t) => t.id === id)?.label ?? id,
-  );
-  return removed.length
-    ? `自定义：移除${removed.join("、")}；${SHARED_RUNTIME}`
-    : "自定义（保留全部内容）";
+    return `精简示例（保留系统管理、国际化与行业样例等）`;
+  const kept = TOGGLES.filter(t => !selection.groupsToTrim.includes(t.id));
+  if (kept.length === TOGGLES.length) return "自定义（保留全部内容）";
+  if (!kept.length) return `自定义（不保留可选内容，${SHARED_RUNTIME}）`;
+  return `自定义（保留${kept.map(t => t.label).join("、")}）`;
 }
 
 interface AstNode {
@@ -287,6 +268,18 @@ function listEdit(node: AstNode, source: Source): Edit {
   return edit;
 }
 
+function resolveLocalImport(file: string, source: string): string | undefined {
+  const localSource = source.split(/[?#]/, 1)[0]!;
+  if (localSource.startsWith("@/")) return "src/" + localSource.slice(2);
+  if (localSource.startsWith("_views/"))
+    return "src/views/" + localSource.slice(7);
+  if (localSource.startsWith("."))
+    return path.posix.normalize(
+      path.posix.join(path.posix.dirname(file), localSource),
+    );
+  return undefined;
+}
+
 class TrimPlan {
   readonly writes = new Map<string, string>();
   readonly removals = new Set<string>();
@@ -310,7 +303,7 @@ class TrimPlan {
     const content = await this.read(file);
     if (content !== null) this.writes.set(file, transform(content));
   }
-  async sources(): Promise<string[]> {
+  async sources(directory = ""): Promise<string[]> {
     const result: string[] = [];
     const walkDir = async (relative: string): Promise<void> => {
       for (const entry of await fs.readdir(path.join(this.root, relative), {
@@ -327,7 +320,7 @@ class TrimPlan {
         else if (/\.(?:[cm]?[jt]sx?|vue)$/.test(file)) result.push(file);
       }
     };
-    await walkDir("");
+    await walkDir(directory);
     return result;
   }
   async removePackages(packages: string[]): Promise<void> {
@@ -401,16 +394,7 @@ class TrimPlan {
         const removedPackage = [...this.removedPackages].find(
           (name) => source === name || source.startsWith(name + "/"),
         );
-        let resolved: string | undefined;
-        const localSource = source.split(/[?#]/, 1)[0]!;
-        if (localSource.startsWith("@/"))
-          resolved = "src/" + localSource.slice(2);
-        else if (localSource.startsWith("_views/"))
-          resolved = "src/views/" + localSource.slice(7);
-        else if (localSource.startsWith("."))
-          resolved = path.posix.normalize(
-            path.posix.join(path.posix.dirname(file), localSource),
-          );
+        const resolved = resolveLocalImport(file, source);
         if (
           removedPackage ||
           (resolved &&
@@ -550,8 +534,104 @@ async function trimRoutes(plan: TrimPlan, prefixes: string[]): Promise<void> {
     );
 }
 
+/** 只匹配已知的完整 AST 节点，遇到新增逻辑时交给剩余引用检查拒绝裁剪。 */
+function matchesNode(source: Source, node: AstNode, expected: string): boolean {
+  const { start, end } = nodeEdit(node, source.offset);
+  const compact = (text: string) =>
+    text.replace(/\s+/g, "").replace(/;$/, "").replaceAll('"', "'");
+  return compact(source.content.slice(start, end)) === compact(expected);
+}
+
+const sceneAsset = "@/assets/images/login-robot.splinecode?url";
+
+/** 2.7 登录页还使用本地海报和视线跟随。只移除场景加载，保留首屏及认证后预热。 */
+function trimSceneState(source: Source, edits: Edit[]): void {
+  walk(source.ast, (node) => {
+    if (
+      (node.type === "ImportDeclaration" &&
+        matchesNode(
+          source,
+          node,
+          "import { browserNavigator } from '@/config/heavyPages'",
+        )) ||
+      (node.type === "ExpressionStatement" &&
+        invokesBinding(node.expression, ["watchEffect"]) &&
+        matchesNode(
+          source,
+          node,
+          `watchEffect(() => {
+            robotState.value = reduceMotion.value || browserNavigator?.connection?.saveData
+              ? 'off' : 'loading'
+          })`,
+        )) ||
+      (node.type === "IfStatement" &&
+        matchesNode(
+          source,
+          node,
+          "if (robotState.value === 'loading' && !captchaVisible.value) return",
+        ))
+    ) {
+      edits.push(nodeEdit(node, source.offset));
+    } else if (
+      node.type === "IfStatement" &&
+      matchesNode(
+        source,
+        node,
+        "if (robotState.value === 'ready' || !gaze.value) return",
+      )
+    ) {
+      edits.push(nodeEdit(node.test as AstNode, source.offset, "!gaze.value"));
+    }
+  });
+}
+
+async function trimSplinePlugin(plan: TrimPlan): Promise<void> {
+  const file = "vite.config.ts";
+  const plugin = "src/config/vite/viteSplineRuntimePlugin.ts";
+  await plan.rewrite(file, (content) => {
+    const source = scriptSource(content, file);
+    const edits: Edit[] = [];
+    if (
+      !(source.ast.program as { body: AstNode[] }).body.some(
+        (node) =>
+          node.type === "ImportDeclaration" &&
+          stringValue(node.source) === `./${plugin}`,
+      )
+    )
+      return content;
+    walk(source.ast, (node, parent) => {
+      if (
+        node.type === "ImportDeclaration" &&
+        matchesNode(
+          source,
+          node,
+          `import { createSplineRuntimePlugin } from './${plugin}'`,
+        )
+      )
+        edits.push(nodeEdit(node, source.offset));
+      if (
+        parent?.type === "ArrayExpression" &&
+        node.type === "CallExpression" &&
+        matchesNode(source, node, "createSplineRuntimePlugin()")
+      )
+        edits.push(listEdit(node, source));
+    });
+    const result = applyEdits(content, edits);
+    if (
+      references(scriptSource(result, file).ast, ["createSplineRuntimePlugin"])
+    )
+      throw new Error(
+        "Vite 仍使用 3D 背景插件，模板结构已变化。请保留登录页 3D 背景。",
+      );
+    return result;
+  });
+  plan.removals.add(plugin);
+}
+
 async function trimSpline(plan: TrimPlan): Promise<void> {
   const file = "src/views/login/index.vue";
+  let interactive = false;
+  let hasSpline = false;
   await plan.rewrite(file, (content) => {
     const { descriptor, errors } = parse(content, { filename: file });
     if (errors.length)
@@ -562,6 +642,11 @@ async function trimSpline(plan: TrimPlan): Promise<void> {
       walk(source.ast, (node) => {
         if (
           node.type === "ImportDeclaration" &&
+          stringValue(node.source) === sceneAsset
+        )
+          interactive = true;
+        if (
+          node.type === "ImportDeclaration" &&
           stringValue(node.source) === "./components/Spline.vue"
         ) {
           for (const specifier of node.specifiers as AstNode[]) {
@@ -570,13 +655,46 @@ async function trimSpline(plan: TrimPlan): Promise<void> {
           }
         }
       });
+    if (interactive) trimSceneState(scriptSource(content, file), edits);
     // Vue 模板 AST 使用整个 SFC 的坐标；同时移除仅为 3D 服务的绑定。
     const visit = (node: unknown, parent?: Record<string, unknown>): void => {
       if (!node || typeof node !== "object") return;
       const element = node as Record<string, unknown>;
       const loc = element.loc as
         { start: { offset: number }; end: { offset: number } } | undefined;
+      if (interactive && element.tag === "NButton" && loc) {
+        const props = element.props as Array<{
+          type: number;
+          name: string;
+          value?: { content: string };
+          arg?: { content: string };
+          exp?: { content: string };
+        }>;
+        if (
+          props.filter((p) => p.type === 7).length === 2 &&
+          props.some(
+            (p) => p.name === "class" && p.value?.content === "robot-toggle",
+          ) &&
+          props.some(
+            (p) => p.name === "if" && p.exp?.content === "robotState === 'off'",
+          ) &&
+          props.some(
+            (p) =>
+              p.name === "on" &&
+              p.arg?.content === "click" &&
+              p.exp?.content === "robotState = 'loading'",
+          )
+        ) {
+          edits.push({
+            start: loc.start.offset,
+            end: loc.end.offset,
+            text: "",
+          });
+          return;
+        }
+      }
       if (element.type === 1 && splineTags.has(String(element.tag)) && loc) {
+        hasSpline = true;
         const siblings = parent?.children as
           Array<Record<string, unknown>> | undefined;
         const meaningful = siblings?.filter(
@@ -622,8 +740,10 @@ async function trimSpline(plan: TrimPlan): Promise<void> {
         if (
           prop.type === 7 &&
           ((prop.name === "if" && expression?.content === "!robotReady") ||
-            (prop.name === "on" &&
-              argument?.content === "captcha-visible-change"))
+            (element.tag === "C_Login" &&
+              prop.name === "on" &&
+              argument?.content === "captcha-visible-change" &&
+              expression?.content === "captchaVisible = $event"))
         ) {
           const range = prop.loc as typeof loc;
           if (range)
@@ -638,43 +758,226 @@ async function trimSpline(plan: TrimPlan): Promise<void> {
         visit(child, element);
     };
     visit(descriptor.template?.ast);
-    return applyEdits(content, edits);
+    return hasSpline ? applyEdits(content, edits) : content;
   });
-  await removeSymbols(
-    plan,
-    file,
-    ["robotReady", "handleRobotLoad", "captchaVisible"],
-    ["./components/Spline.vue"],
-  );
-  await plan.rewrite(file, (content) => {
-    const { descriptor } = parse(content, { filename: file });
-    const removedBinding = /\b(?:robotReady|handleRobotLoad|captchaVisible)\b/;
-    const check = (node: unknown): void => {
-      if (!node || typeof node !== "object") return;
-      const element = node as Record<string, unknown>;
-      const interpolation =
-        element.type === 5
-          ? (element.content as { content?: string })?.content
-          : undefined;
-      const expressions = (
-        (element.props ?? []) as Array<Record<string, unknown>>
-      ).map((prop) => (prop.exp as { content?: string } | undefined)?.content);
+  if (hasSpline) {
+    await removeSymbols(
+      plan,
+      file,
+      [
+        "robotReady",
+        "handleRobotLoad",
+        "captchaVisible",
+        ...(interactive ? ["robotState"] : []),
+      ],
+      ["./components/Spline.vue", sceneAsset],
+    );
+    await plan.rewrite(file, (content) => {
+      const { descriptor } = parse(content, { filename: file });
+      const removedBinding =
+        /\b(?:robotReady|handleRobotLoad|captchaVisible|robotState|robotScene)\b/;
       if (
-        [interpolation, ...expressions].some(
-          (expression) => expression && removedBinding.test(expression),
-        )
-      ) {
+        interactive &&
+        references(scriptSource(content, file).ast, ["browserNavigator"])
+      )
         throw new Error(
-          "登录页仍使用 3D 背景绑定，模板结构已变化；请保留登录页 3D 背景或选择完整演示。",
+          "登录页仍使用 browserNavigator，请保留登录页 3D 背景或选择完整演示。",
         );
-      }
-      for (const child of (element.children ?? []) as unknown[]) check(child);
-    };
-    check(descriptor.template?.ast);
-    return content;
-  });
+      const check = (node: unknown): void => {
+        if (!node || typeof node !== "object") return;
+        const element = node as Record<string, unknown>;
+        const interpolation =
+          element.type === 5
+            ? (element.content as { content?: string })?.content
+            : undefined;
+        const expressions = (
+          (element.props ?? []) as Array<Record<string, unknown>>
+        ).map(
+          (prop) => (prop.exp as { content?: string } | undefined)?.content,
+        );
+        if (
+          [interpolation, ...expressions].some(
+            (expression) => expression && removedBinding.test(expression),
+          )
+        ) {
+          throw new Error(
+            "登录页仍使用 3D 背景绑定，模板结构已变化；请保留登录页 3D 背景或选择完整演示。",
+          );
+        }
+        for (const child of (element.children ?? []) as unknown[]) check(child);
+      };
+      check(descriptor.template?.ast);
+      return content;
+    });
+  }
+  await trimSplinePlugin(plan);
   plan.removals.add("src/views/login/components/Spline.vue");
-  await plan.prunePackages(["@splinetool/runtime"]);
+  if (interactive)
+    plan.removals.add("src/assets/images/login-robot.splinecode");
+  await plan.prunePackages([
+    "@splinetool/runtime",
+    "@splinetool/modelling-wasm",
+  ]);
+}
+
+/** 新版静态路由与登录守卫共享预览路径判断。只移除明确的预览放行分支。 */
+async function trimPreviewRoutes(plan: TrimPlan): Promise<void> {
+  const modules = ["./previewRouter", "./previewRouter.ts"];
+  for (const file of [
+    "src/router/publicRouter.ts",
+    "src/router/staticRoutes.ts",
+  ])
+    await removeSymbols(plan, file, ["previewRoutes", "previewRoute"], modules);
+  for (const file of [
+    "src/router/permission.ts",
+    "src/router/routePrefetch.ts",
+  ]) {
+    await plan.rewrite(file, (content) => {
+      const source = scriptSource(content, file);
+      if (
+        !(source.ast.program as { body: AstNode[] }).body.some(
+          (node) =>
+            node.type === "ImportDeclaration" &&
+            modules.includes(stringValue(node.source) ?? ""),
+        )
+      )
+        return content;
+      const edits: Edit[] = [];
+      walk(source.ast, (node) => {
+        if (
+          node.type === "ImportDeclaration" &&
+          modules.includes(stringValue(node.source) ?? "") &&
+          matchesNode(
+            source,
+            node,
+            `import { isPreviewPath } from '${stringValue(node.source)}'`,
+          )
+        )
+          edits.push(nodeEdit(node, 0));
+        if (
+          node.type === "IfStatement" &&
+          matchesNode(
+            source,
+            node,
+            "if (isPreviewPath(to.path)) { setPageTitle(to.meta) return true }",
+          )
+        )
+          edits.push(nodeEdit(node, 0));
+        if (
+          node.type === "LogicalExpression" &&
+          matchesNode(source, node, "path === '/login' || isPreviewPath(path)")
+        )
+          edits.push(nodeEdit(node, 0, "path === '/login'"));
+      });
+      const result = applyEdits(content, edits);
+      if (references(scriptSource(result, file).ast, ["isPreviewPath"]))
+        throw new Error(
+          `模板 ${file} 仍使用预览路由，请保留组件演示或选择完整演示。`,
+        );
+      return result;
+    });
+  }
+}
+
+/** 仅清空演示路由表，保留网络策略和登录页的开发预热设置。 */
+function trimHeavyPages(content: string): string {
+  const source = scriptSource(content, "src/config/heavyPages.ts");
+  const edits: Edit[] = [];
+  walk(source.ast, (node) => {
+    if (
+      node.type !== "VariableDeclarator" ||
+      identifier(node.id) !== "HEAVY_PAGES"
+    )
+      return;
+    const init = node.init as AstNode;
+    if (
+      init?.type !== "ArrayExpression" &&
+      !(
+        init?.type === "TSAsExpression" &&
+        (init.expression as AstNode)?.type === "ArrayExpression"
+      )
+    )
+      throw new Error("重量级页面配置已变化，请保留组件演示或选择完整演示。");
+    edits.push(
+      nodeEdit(
+        init,
+        0,
+        "[] as Array<{ routePath: string; viewPath: string; reason: string; priority: number; firstRender: RegExp }>",
+      ),
+    );
+  });
+  const result = applyEdits(content, edits);
+  return references(source.ast, ["DEV_WARMUP_FILES"])
+    ? result
+    : result + "\nexport const DEV_WARMUP_FILES: string[] = []\n";
+}
+
+/** 模板的组件测试也参与 vue-tsc。只处理直接导入被移除页面的测试。 */
+async function trimViewTests(plan: TrimPlan): Promise<void> {
+  if (!(await fs.pathExists(path.join(plan.root, "tests")))) return;
+  for (const file of await plan.sources("tests")) {
+    if (!/\.(?:component|test)\.ts$/.test(file)) continue;
+    const content = (await plan.read(file))!;
+    if (!content.includes("views/")) continue;
+    const source = scriptSource(content, file);
+    const edits: Edit[] = [];
+    const removed: string[] = [];
+    let keptView = false;
+    let loadsScene = false;
+    walk(source.ast, (node) => {
+      if (
+        node.type === "CallExpression" &&
+        (node.callee as AstNode)?.type === "Import" &&
+        stringValue((node.arguments as AstNode[])[0]) ===
+          "@/views/login/components/Spline.vue"
+      )
+        loadsScene = true;
+      if (node.type !== "ImportDeclaration") return;
+      const target = resolveLocalImport(file, stringValue(node.source) ?? "");
+      if (!target?.startsWith("src/views/")) return;
+      if (!plan.removes(target)) {
+        keptView = true;
+        return;
+      }
+      edits.push(nodeEdit(node, 0));
+      for (const specifier of node.specifiers as AstNode[]) {
+        const name = identifier(specifier.local);
+        if (name) removed.push(name);
+      }
+    });
+    // 此测试在 beforeAll 中才动态加载场景组件。
+    if (
+      file === "tests/components/login-spline.component.ts" &&
+      plan.removes("src/views/login/components/Spline.vue") &&
+      !keptView &&
+      loadsScene
+    ) {
+      plan.removals.add(file);
+      continue;
+    }
+    if (!edits.length) continue;
+    // 混合套件（如 management-data）仍覆盖账号、菜单等业务，按用例保留。
+    let keptTest = false;
+    for (const node of (source.ast.program as AstNode).body as AstNode[]) {
+      if (
+        node.type !== "ExpressionStatement" ||
+        !invokesBinding(node.expression, ["test", "it"])
+      )
+        continue;
+      if (references(node, removed)) edits.push(nodeEdit(node, 0));
+      else keptTest = true;
+    }
+    const result = applyEdits(content, edits);
+    if (keptTest && !references(scriptSource(result, file).ast, removed)) {
+      plan.writes.set(file, result);
+    } else if (!keptView) {
+      plan.removals.add(file);
+    } else {
+      throw new Error(
+        `模板测试 ${file} 仍引用待移除页面，请保留对应功能或选择完整演示。`,
+      );
+    }
+  }
 }
 
 /** 全部修改先在内存规划并检查；模板漂移时拒绝，不写入半成品。 */
@@ -710,12 +1013,7 @@ export async function executeTrimming(
       "/hooks",
       "/directives",
     );
-    await removeSymbols(
-      plan,
-      "src/router/publicRouter.ts",
-      ["previewRoutes", "previewRoute"],
-      ["./previewRouter", "./previewRouter.ts"],
-    );
+    await trimPreviewRoutes(plan);
     await plan.rewrite("src/router/routePrefetch.ts", (content) => {
       const source = scriptSource(content, "src/router/routePrefetch.ts");
       const edits: Edit[] = [];
@@ -737,11 +1035,7 @@ export async function executeTrimming(
       });
       return applyEdits(content, edits);
     });
-    await plan.rewrite(
-      "src/config/heavyPages.ts",
-      () =>
-        "export const HEAVY_PAGES: Array<{ routePath: string; viewPath: string; reason: string; priority: number }> = []\nexport const HEAVY_PAGE_ROUTES: string[] = []\nexport const DEV_WARMUP_FILES: string[] = []\n",
-    );
+    await plan.rewrite("src/config/heavyPages.ts", trimHeavyPages);
     await plan.rewrite(
       "src/config/vite/heavyPages.ts",
       () => "export default []\n",
@@ -784,6 +1078,7 @@ export async function executeTrimming(
   if (groups.has("demo")) await plan.prunePackages(demoPackages);
   if (groups.has("demo") || groups.has("dashboard"))
     await plan.prunePackages(["echarts"]);
+  await trimViewTests(plan);
   await plan.apply();
   if (spinner) spinner.text = "模块与菜单已同步，共享运行时已保留";
 }

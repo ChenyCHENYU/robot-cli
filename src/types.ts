@@ -43,6 +43,7 @@ export interface TemplateConfig {
 }
 
 export interface TemplateManifest {
+  features?: { id: string; required: boolean }[];
   schemaVersion: number;
   id: string;
   name: string;
@@ -81,6 +82,8 @@ export interface SelectedTemplate extends TemplateConfig {
 }
 
 export interface ProjectConfig {
+  h5Deploy?: "standalone" | "integrated";
+  standards?: boolean;
   initGit: boolean;
   installDeps: boolean;
   packageManager: PackageManager;
@@ -91,6 +94,11 @@ export interface ProjectConfig {
 }
 
 export interface CreateOptions {
+  h5Deploy?: ProjectConfig["h5Deploy"];
+  standards?: boolean;
+  ref?: string;
+  brand?: boolean;
+  keep?: string;
   template?: string;
   skipInstall?: boolean;
   dryRun?: boolean;
@@ -114,6 +122,7 @@ export interface ProjectStats {
 }
 
 export interface DownloadOptions {
+  ref?: string;
   spinner?: Ora;
   noCache?: boolean;
   giteeUrl?: string;
@@ -121,6 +130,8 @@ export interface DownloadOptions {
 }
 
 export interface DownloadedTemplate {
+  ref?: string;
+  freshness?: "verified" | "offline" | "unverified" | "pinned";
   path: string;
   /** Only paths owned by the current process may be cleaned up. Cache paths omit this. */
   cleanupPath?: string;

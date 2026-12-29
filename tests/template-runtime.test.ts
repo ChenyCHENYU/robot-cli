@@ -77,6 +77,7 @@ describe("template runtime contract", () => {
         import { writeFile } from "node:fs/promises";
         import path from "node:path";
         const args = process.argv.slice(2);
+        if (args.includes("--no-standards")) await writeFile("without-standards", "yes");
         const read = (name) => args[args.indexOf(name) + 1];
         await writeFile(path.join(process.cwd(), "initialized.json"), JSON.stringify({
           projectName: read("--project-name"),
@@ -90,6 +91,25 @@ describe("template runtime contract", () => {
 
   afterEach(async () => {
     await fs.remove(root);
+  });
+
+  it("uses the native H5 Git opt-out and only changes the default deployment profile", async () => {
+    const file = path.join(root, "build/app-profiles.json");
+    const manifest = path.join(root, "template.manifest.json");
+    const options = { description: "Demo", h5Deploy: "standalone" as const, standards: false };
+    const profiles = { defaultDeployment: "integrated", profiles: { demo: {}, standalone: { home: "/home" } } };
+    await fs.outputJson(file, profiles);
+    await expect(runTemplateInitializer(root, "demo", makeTemplate(), options)).rejects.toThrow("未声明可选");
+    expect(await fs.pathExists(path.join(root, "initialized.json"))).toBe(false);
+    await fs.writeJson(manifest, { ...await fs.readJson(manifest), features: [{ id: "git-standards", required: false }] });
+    await runTemplateInitializer(root, "demo", makeTemplate(), options);
+    expect(await fs.readJson(file)).toEqual({ ...profiles, defaultDeployment: "standalone" });
+    expect(await fs.readFile(path.join(root, "without-standards"), "utf8")).toBe("yes");
+  });
+
+  it("does not invent an H5 profile for an unrecognized template", async () => {
+    await expect(runTemplateInitializer(root, "demo", makeTemplate(), { description: "Demo", h5Deploy: "integrated" })).rejects.toThrow("部署预设");
+    expect(await fs.pathExists(path.join(root, "build/app-profiles.json"))).toBe(false);
   });
 
   it("accepts supported Node.js versions and rejects unsupported ones", () => {
@@ -267,5 +287,11 @@ describe("template runtime contract", () => {
   it("keeps the application title independent of the package description", async () => {
     await runTemplateInitializer(root, "mobile-demo", makeTemplate(), { description: "Package description", title: "现场作业" });
     expect((await fs.readJson(path.join(root, "initialized.json"))).title).toBe("现场作业");
+  });
+
+  it("treats title replacement tokens as literal text", async () => {
+    const title = "仓储 $& $' $\u0060 $1";
+    await runTemplateInitializer(root, "mobile-demo", makeTemplate(), { description: "", title });
+    expect((await fs.readJson(path.join(root, "initialized.json"))).title).toBe(title);
   });
 });

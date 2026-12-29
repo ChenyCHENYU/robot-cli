@@ -7,14 +7,19 @@ import { Command, Option } from "commander";
 import { downloadTemplate } from "../src/download";
 import { getAllTemplates } from "../src/templates";
 import { copyTemplate } from "../src/utils";
-import { getPresetSelection, executeTrimming } from "../src/trimmer";
+import { executeTrimming, getPresetSelection, keepSelection } from "../src/trimmer";
+import { applyBrand, brandFile } from "../src/brand";
+import { processProjectConfig } from "../src/create";
+import { readCapabilities } from "../src/capabilities";
 import {
   isVersionSupported,
   resolveDownloadedTemplateRuntime,
 } from "../src/template-runtime";
 import type { SelectedTemplate } from "../src/types";
 
-type Preset = "full" | "lite";
+const presets = ["full", "lite", "custom"] as const;
+const customKeep = ["dashboard", "sys-manage"];
+type Preset = typeof presets[number];
 interface Options {
   preset: Preset | "all";
   local?: string;
@@ -23,6 +28,7 @@ interface Options {
 }
 interface CaseResult {
   preset: Preset;
+  keep?: string[];
   status: "running" | "passed" | "failed";
   projectPath: string;
   install: string;
@@ -37,8 +43,8 @@ const options = new Command()
     "在隔离目录验证 PC 模板：全新安装依赖、类型检查及生产构建。默认下载最新模板。",
   )
   .addOption(
-    new Option("--preset <preset>", "验证 full、lite 或两者")
-      .choices(["full", "lite", "all"])
+    new Option("--preset <preset>", "验证 full、lite、custom（保留分析仪表盘与系统管理）或全部")
+      .choices([...presets, "all"])
       .default("all"),
   )
   .option(
@@ -178,6 +184,7 @@ try {
       kind: "download",
       repository: config.repoUrl,
       branch: config.branch || "main",
+      commit: downloaded.revision,
       actualSource: downloaded.source,
       fromCache: downloaded.fromCache || false,
     };
@@ -218,27 +225,62 @@ try {
   console.log(
     `模板：${original.name}@${original.version} · Node ${node} · Bun ${bun} · lock sha256 ${lockSha256}`,
   );
-  const presets: Preset[] =
-    options.preset === "all" ? ["full", "lite"] : [options.preset];
-  for (const preset of presets) {
+  const cases = options.preset === "all" ? presets : [options.preset];
+  for (const preset of cases) {
     const started = Date.now();
-    const projectPath = path.join(root, `robot-admin-${preset}`);
+    const projectName = `robot-admin-${preset}`;
+    const projectPath = path.join(root, projectName);
     const result: CaseResult = {
       preset,
+      keep: preset === "custom" ? customKeep : undefined,
       status: "running",
       projectPath,
       install:
         preset === "full"
           ? "bun install --frozen-lockfile"
           : "bun install（按裁剪后的 package.json 更新模板锁文件）",
-      checks: ["bun run type-build", "bun run build"],
+      checks: [],
     };
     report.cases.push(result);
     try {
       await copyTemplate(source, projectPath);
       if (await fs.pathExists(path.join(projectPath, "node_modules")))
         throw new Error("临时项目意外包含 node_modules，拒绝复用现有依赖。");
-      await executeTrimming(projectPath, getPresetSelection(preset));
+      const selection = preset === "custom" ? keepSelection(customKeep.join(",")) : getPresetSelection(preset);
+      await executeTrimming(projectPath, selection);
+      if (preset === "custom") {
+        for (const group of [...customKeep, "demo", "preview", "about", "iframe"]) {
+          if (await fs.pathExists(path.join(projectPath, "src/views", group)) !== customKeep.includes(group))
+            throw new Error(`自定义模板的页面与 --keep 不一致：${group}`);
+        }
+      }
+      const title = "Robot PC Smoke";
+      await processProjectConfig(projectPath, projectName, template, {
+        title, author: "", description: "", initGit: true, installDeps: true, packageManager: "bun",
+      });
+      // Current Robot Admin uses typecheck, while older releases use type-build.
+      // Resolve after trimming so the report describes this preset's own scripts.
+      const { scripts } = await fs.readJson(path.join(projectPath, "package.json"));
+      const caps = await readCapabilities(projectPath, template, scripts);
+      const branding = await applyBrand(projectPath, caps, title);
+      if (caps.warning || branding === "unavailable")
+        throw new Error(`[${preset}] 品牌适配与模板结构不匹配，请检查当前模板。`);
+      // Use a different title from the one in envs/.env to catch stale bindings.
+      const buildTitle = `${title} ${preset}`;
+      if (branding === "configured") {
+        const file = path.join(projectPath, brandFile);
+        const settings = await fs.readJson(file);
+        if (settings.title !== title) throw new Error(`[${preset}] 品牌初始标题错误。`);
+        await fs.writeJson(file, { ...settings, title: buildTitle }, { spaces: 2 });
+      }
+      const hasScript = (name: string) =>
+        typeof scripts?.[name] === "string" && scripts[name].trim().length > 0;
+      const typeCheck = ["typecheck", "type-build"].find(hasScript);
+      if (!typeCheck)
+        throw new Error(`[${preset}] package.json 缺少 typecheck 或 type-build 类型检查脚本。`);
+      if (!hasScript("build"))
+        throw new Error(`[${preset}] package.json 缺少 build 生产构建脚本。`);
+      result.checks = [`bun run ${typeCheck}`, "bun run build"];
       const hooks = path.join(root, "empty-hooks");
       await fs.ensureDir(hooks);
       const gitConfig = [
@@ -283,10 +325,16 @@ try {
       const relativeVue = path.relative(await fs.realpath(projectPath), vuePath);
       if (relativeVue.startsWith("..") || path.isAbsolute(relativeVue))
         throw new Error(`依赖解析到了临时项目之外：${vuePath}`);
-      console.log(`[${preset}] 检查应用及构建工具类型…`);
-      await run("bun", ["run", "type-build"], projectPath, true);
+      console.log(`[${preset}] 检查应用及构建工具类型（bun run ${typeCheck}）…`);
+      await run("bun", ["run", typeCheck], projectPath, true);
       console.log(`[${preset}] 构建生产产物…`);
       await run("bun", ["run", "build"], projectPath, true);
+      if (branding === "configured") {
+        const html = await fs.readFile(path.join(projectPath, "dist/index.html"), "utf8");
+        if (!html.includes(`<title>${buildTitle}</title>`) || !html.includes(`class="app-loading__brand">${buildTitle}</span>`)
+          || html.includes("__ROBOT_BRAND_"))
+          throw new Error(`[${preset}] 生产标题或加载页未同步品牌配置。`);
+      }
       result.status = "passed";
       result.durationMs = Date.now() - started;
       console.log(
@@ -301,7 +349,7 @@ try {
   }
   report.status = "passed";
   console.log(
-    `\nRobot Admin smoke passed: ${original.name}@${original.version} · ${presets.join(" + ")} · fresh install + type-build + production build`,
+    `\nRobot Admin smoke passed: ${original.name}@${original.version} · ${cases.join(" + ")} · fresh install + type checking + production build`,
   );
 } catch (error) {
   report.status = "failed";

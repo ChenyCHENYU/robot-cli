@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [3.4.0] - 2026-12-30
+
+- 有缓存时先核对远端分支提交。支持 `--ref` 固定标签或完整提交号，区分已核对、离线复用、备用来源和固定版本。
+- 新增 `robot doctor --project [path]`，只读检查项目配置、依赖安装状态、脚本、锁文件和品牌资源。交互替换已有项目时始终保留原目录备份。
+- H5 可选 `--h5-deploy standalone|integrated`，不改变开发演示模式。支持按模板声明用 `--no-standards` 关闭 Git 提交工具。
+- 增加 PC 自定义组合的定时与手动构建验收。两端生产构建检查品牌配置二次修改后的标题和加载页。
+
+- 标准 PC、H5 分别保留 Robot Admin、Robot H5 产品名。新项目可通过 `src/brand.config.json` 统一加载页和登录页的展示，支持 `--no-brand`。
+- 新增 PC `--keep`，可从 `robot info` 或项目指引复用功能选择。支持模板清单的可选 `robotCli` 声明，启动和检查建议只展示实际脚本。
+
+- 重做终端向导，区分步骤、焦点、勾选和完成状态，支持窄屏和无色模式。指定自定义预设时直接选择功能，已跳过安装时隐藏重复选项。
+- 新增 `robot info [path] --start`，与创建完成页和项目说明共用实际启动脚本与配置提示。README 补充真实终端截图。
+- 适配 Robot Admin 新版登录页、预览路由、运行时插件和组件测试，修复默认精简创建失败。模板验收支持 `typecheck` 和旧版 `type-build`。
+- 主仓库优先于镜像，区分模板下载与依赖源诊断。预览提示目录冲突，阻止自定义仓库凭据写入创建记录。
+
 ## [3.3.0] - 2026-11-12
 
 ### Added

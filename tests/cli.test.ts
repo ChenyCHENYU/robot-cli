@@ -71,8 +71,14 @@ describe("create command arguments", () => {
     expect(createProject).toHaveBeenCalledWith("my-app", { yes: true, git: true });
   });
 
+  it("forwards only explicit H5 deployment and Git tooling choices", async () => {
+    await parser().parseAsync(["node", "robot", "create", "phone", "-t", "robot-h5", "--h5-deploy", "standalone", "--no-standards", "--ref", "v1.8.0", "-y"]);
+    expect(createProject).toHaveBeenCalledWith("phone", { yes: true, git: true, template: "robot-h5", h5Deploy: "standalone", standards: false, ref: "v1.8.0" });
+  });
+
   it.each([
     ["--preset", "tiny"],
+    ["--h5-deploy", "demo"],
     ["--package-manager", "deno"],
   ])("rejects unsupported %s values before creation", async (option, value) => {
     await expect(parser().parseAsync(["node", "robot", "create", "my-app", option, value]))

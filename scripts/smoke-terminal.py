@@ -194,7 +194,7 @@ def pc_defaults(terminal):
     terminal.send(ENTER)  # Select "先生成项目文件" rather than the default.
     terminal.expect("预览完成")
     terminal.finish()
-    for expected in ("my-admin-app", "产品名称  my-admin-app", "跳过依赖安装"):
+    for expected in ("my-admin-app", "产品名称    Robot Admin", "跳过依赖安装"):
         if expected not in terminal.text:
             raise AssertionError(f"PC default preview is missing {expected!r}")
     if "项目名称不能为空" in terminal.text:
@@ -220,20 +220,85 @@ def h5_narrow(terminal):
 
 
 def custom_then_cancel(terminal):
-    terminal.expect("如何开始这个 PC 项目？")
-    terminal.send(DOWN)
-    terminal.send(DOWN)
-    terminal.send(ENTER)
     terminal.expect("保留哪些内容？")
+    if "如何开始这个 PC 项目？" in terminal.text:
+        raise AssertionError("An explicit custom preset must skip the preset picker")
     terminal.send(b" ")  # Keep the first item, initially unchecked.
     terminal.send(ENTER)
     terminal.expect("产品名称")  # Proves multiselect Enter advanced the wizard.
     terminal.send(CANCEL)
     terminal.finish()
-    if "组件演示与预览, 系统管理" not in terminal.text:
+    if "组件演示与预览、系统管理" not in terminal.text:
         raise AssertionError("Space did not toggle the first optional content group")
     if "已取消创建" not in terminal.text:
         raise AssertionError("Cancellation after multiselect was not acknowledged")
+
+
+def custom_clear(terminal):
+    terminal.expect("如何开始这个 PC 项目？")
+    terminal.send(DOWN)
+    terminal.send(DOWN)
+    terminal.send(ENTER)
+    terminal.expect("保留哪些内容？")
+    terminal.send(DOWN)
+    terminal.send(DOWN)
+    terminal.send(b" ")
+    terminal.send(ENTER)
+    terminal.expect("不保留可选内容")
+    terminal.expect("如何完成初始化？")
+    terminal.send(ENTER)
+    terminal.expect("预览完成")
+    terminal.finish()
+    if "先生成项目文件" in terminal.text or "跳过依赖安装" not in terminal.text:
+        raise AssertionError("Duplicate or lost --skip-install option")
+
+
+def invalid_then_retry(terminal):
+    terminal.expect("项目目录")
+    terminal.send(b"BAD")
+    terminal.send(ENTER)
+    terminal.expect("项目名称只能包含小写字母")
+    terminal.send(b"\x7f\x7f\x7f")
+    terminal.send(b"demo-portal")
+    terminal.send(ENTER)
+    terminal.expect("产品名称")
+    terminal.send("订单管理".encode("utf-8"))
+    terminal.send(ENTER)
+    terminal.expect("如何完成初始化？")
+    terminal.send(ENTER)
+    terminal.expect("预览完成")
+    terminal.finish()
+    if not re.search(r"产品名称 +订单管理", terminal.text) or "/demo-portal" not in terminal.text:
+        raise AssertionError("Edited defaults did not reach the preview")
+
+
+def colored_focus(terminal):
+    terminal.expect("Ctrl+C")
+    terminal.send(DOWN)
+    terminal.expect("wl-mbase")
+    terminal.send(CANCEL)
+    terminal.finish()
+    if b"\x1b[43m" not in terminal.raw or b"\x1b[96m" not in terminal.raw:
+        raise AssertionError("Expected separate colors for focus and question")
+
+
+def decline(terminal):
+    terminal.expect("如何完成初始化？")
+    terminal.send(ENTER)
+    terminal.expect("按以上设置创建项目？")
+    terminal.send(DOWN)
+    terminal.send(ENTER)
+    terminal.finish()
+    if "已取消创建" not in terminal.text:
+        raise AssertionError("Declining project creation must exit without downloading")
+
+
+def all_options_set(terminal):
+    terminal.expect("按以上设置创建项目？")
+    terminal.send(CANCEL)
+    terminal.finish()
+    if "如何完成初始化" in terminal.text:
+        raise AssertionError("All options were fixed but an empty configuration menu was shown")
 
 
 def immediate_cancel(terminal):
@@ -265,6 +330,11 @@ def main():
         ("pc-defaults-80", 80, ["create", "--dry-run"], pc_defaults),
         ("h5-preview-44", 44, ["create", "--dry-run"], h5_narrow),
         ("custom-space-enter-cancel", 80, ["create", "custom-preview", "-t", "robot-admin", "--preset", "custom", "--dry-run"], custom_then_cancel),
+        ("custom-clear-44", 44, ["create", "preview", "-t", "robot-admin", "--title", "Example", "--skip-install", "--dry-run"], custom_clear),
+        ("edit-retry", 80, ["create", "-t", "robot-admin", "--preset", "full", "--skip-install", "--dry-run"], invalid_then_retry),
+        ("color-focus", 80, ["create", "--dry-run"], colored_focus),
+        ("decline-confirmation", 80, ["create", "web-app", "-t", "robot-admin", "--title", "Demo", "--preset", "lite", "--skip-install"], decline),
+        ("no-redundant-menu", 80, ["create", "web-app", "-t", "robot-admin", "--title", "Demo", "--preset", "lite", "--skip-install", "--no-git", "--author", "Author", "--description", "Demo"], all_options_set),
         ("ctrl-c-no-writes", 80, ["create"], immediate_cancel),
         ("preset-cancel-no-writes", 80, ["create", "cancel-preview", "-t", "robot-admin", "--dry-run"], preset_cancel),
     ]
@@ -273,9 +343,14 @@ def main():
     for name, columns, arguments, exercise in cases:
         with tempfile.TemporaryDirectory(prefix="robot-terminal-") as temporary:
             env, work, directories, marker = isolated_environment(Path(temporary))
+            if exercise is colored_focus:
+                env.pop("NO_COLOR")
+                env["FORCE_COLOR"] = "1"
             terminal = Terminal(node, arguments, work, env, columns)
             try:
                 exercise(terminal)
+                if exercise is not colored_focus and b"\x1b[43m" in terminal.raw:
+                    raise AssertionError("NO_COLOR did not disable focus color")
                 assert_no_writes(directories, marker)
             except Exception as error:
                 print(f"FAIL {name}: {error}", file=sys.stderr)

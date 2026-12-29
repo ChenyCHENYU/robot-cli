@@ -6,6 +6,7 @@ on:
     branches: [main, develop]
     paths:
       - "src/**"
+      - "templates/brand/**"
       - "scripts/smoke-robot-*.ts"
       - "package.json"
       - "bun.lock"
@@ -13,6 +14,7 @@ on:
   pull_request:
     paths:
       - "src/**"
+      - "templates/brand/**"
       - "scripts/smoke-robot-*.ts"
       - "package.json"
       - "bun.lock"
@@ -35,7 +37,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [full, lite]
+        # Only scheduled and manually requested runs pay for the extra clean install.
+        preset: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["full","lite","custom"]' || '["full","lite"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -49,7 +52,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.5.0
 
       - name: Install CLI dependencies
         run: bun install --frozen-lockfile

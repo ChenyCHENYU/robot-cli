@@ -9,15 +9,12 @@ import { getAllTemplates } from "./templates";
 import { isVersionSupported } from "./template-runtime";
 import type { PackageManager, TemplateConfig } from "./types";
 import { CLI_NODE_RANGE } from "./config";
+import type { Check } from "./project-doctor";
 
 export interface DoctorOptions {
   clearCache?: boolean;
   template?: string;
-}
-interface Check {
-  name: string;
-  status: "ok" | "info" | "warn" | "error";
-  detail: string;
+  project?: boolean | string;
 }
 
 const MANAGERS: PackageManager[] = ["bun", "pnpm", "yarn", "npm"];
@@ -52,8 +49,31 @@ function runtimeLabel(template: TemplateConfig): string {
 }
 
 export async function runDoctor(options: DoctorOptions = {}): Promise<void> {
+  if (options.project !== undefined && options.project !== false) {
+    console.log(chalk.bold.cyan("\nRobot CLI 项目诊断"));
+    console.log(chalk.dim("仅读取项目文件，不联网，不执行脚本。以下命令请在项目目录运行。"));
+    const { inspectProject } = await import("./project-doctor");
+    const checks: Check[] = [];
+    try {
+      if (options.clearCache || options.template !== undefined)
+        throw new Error("--project 请单独使用，不可与 --template 或 --clear-cache 同用。");
+      checks.push(...await inspectProject(options.project === true ? "." : options.project));
+    } catch (error) {
+      checks.push({ name: "项目检查", status: "error", detail: (error as Error).message });
+    }
+    const { hasError, hasWarn } = printChecks(checks);
+    if (hasError) {
+      process.exitCode = 1;
+      console.log(chalk.red("请修复 [NO] 项后重新运行 robot doctor --project。"));
+    } else if (hasWarn) {
+      console.log(chalk.yellow("有 [!!] 项待确认，请先核对再启动。"));
+    } else {
+      console.log(chalk.green("项目静态检查通过。启动与联调指引见 robot info。"));
+    }
+    return;
+  }
   const templates = getAllTemplates();
-  const template = options.template ? templates[options.template] : undefined;
+  const template = options.template && Object.hasOwn(templates, options.template) ? templates[options.template] : undefined;
   const results: Check[] = [];
   const nextSteps = new Set<string>();
   console.log();
@@ -171,13 +191,13 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<void> {
 
   const endpoints = [
     { name: "GitHub", url: "https://github.com" },
-    { name: "npm Registry", url: "https://registry.npmjs.org" },
+    { name: "npm Registry", url: "https://registry.npmjs.org", dependencies: true },
     ...(template?.giteeUrl
       ? [{ name: "Gitee 备用源", url: "https://gitee.com" }]
       : []),
   ];
   const spinner = ora({ text: "检查下载连接…", spinner: "dots" }).start();
-  let offline = false;
+  let templatesOffline = false;
   try {
     const connections = await Promise.all(
       endpoints.map(async (endpoint) => {
@@ -188,10 +208,13 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<void> {
         }
       }),
     );
+    templatesOffline = !endpoints.some((e, i) => !e.dependencies && connections[i]);
     for (let index = 0; index < endpoints.length; index++) {
       const endpoint = endpoints[index]!;
       const ok = connections[index];
-      if (!ok) offline = true;
+      if (!ok && endpoint.dependencies) nextSteps.add("npm 官方源不可达。请核对项目依赖源，或先用 --skip-install 跳过安装。");
+      if (!ok && endpoint.name === "GitHub" && !templatesOffline)
+        nextSteps.add("GitHub 不可达，Gitee 备用源可访问。镜像可能滞后，请核对模板提交。");
       results.push({
         name: endpoint.name,
         status: ok ? "ok" : "warn",
@@ -229,7 +252,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<void> {
         ? `${cache.count} 个模板 · ${formatBytes(cache.totalSize)}（总数，不保证包含当前模板）`
         : "空；首次创建需要下载模板。",
     });
-    if (offline)
+    if (templatesOffline)
       nextSteps.add(
         cache.count
           ? "连接失败时仅已有匹配缓存可能可用；恢复网络后使用 --no-cache 重新下载。"
@@ -244,20 +267,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<void> {
     nextSteps.add("robot doctor --clear-cache");
   }
 
-  const icons = {
-    ok: chalk.green("[OK]"),
-    info: chalk.dim("[--]"),
-    warn: chalk.yellow("[!!]"),
-    error: chalk.red("[NO]"),
-  };
-  console.log();
-  for (const result of results)
-    console.log(
-      `  ${icons[result.status]} ${chalk.bold(result.name)}  ${result.detail}`,
-    );
-  const hasError = results.some((result) => result.status === "error");
-  const hasWarn = results.some((result) => result.status === "warn");
-  console.log();
+  const { hasError, hasWarn } = printChecks(results);
   if (hasError) {
     process.exitCode = 1;
     console.log(chalk.red("必需环境尚未满足，请先处理 [NO] 项。"));
@@ -284,4 +294,23 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<void> {
     for (const step of nextSteps) console.log(`  ${step}`);
   }
   console.log();
+}
+
+function printChecks(results: Check[]) {
+  const icons = {
+    ok: chalk.green("[OK]"),
+    info: chalk.dim("[--]"),
+    warn: chalk.yellow("[!!]"),
+    error: chalk.red("[NO]"),
+  };
+  console.log();
+  for (const result of results)
+    console.log(
+      `  ${icons[result.status]} ${chalk.bold(result.name)}  ${result.detail}`,
+    );
+  console.log();
+  return {
+    hasError: results.some(result => result.status === "error"),
+    hasWarn: results.some(result => result.status === "warn"),
+  };
 }

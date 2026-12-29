@@ -3,7 +3,6 @@ import path from "node:path";
 import os from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
-import chalk from "chalk";
 import extract from "extract-zip";
 import type {
   TemplateConfig,
@@ -13,6 +12,7 @@ import type {
   CacheEntry,
 } from "./types";
 import { CACHE_DIR_NAME } from "./config";
+import { commitId, parseTemplateRef } from "./template-ref";
 
 // ── Cache constants ──────────────────────────────────────────────
 const CACHE_DIR = path.join(os.homedir(), ".robot-cli", CACHE_DIR_NAME);
@@ -214,7 +214,6 @@ function report(message: string, spinner?: import("ora").Ora): void {
 function buildDownloadSources(repoUrl: string, branch: string, giteeUrl?: string): DownloadSource[] {
   const sources: DownloadSource[] = [];
   const gh = parseGitHubRepo(repoUrl);
-  if (giteeUrl) sources.push({ url: buildDownloadUrl(giteeUrl, branch), name: "gitee.com", timeout: TIMEOUT_FAST });
   if (gh) {
     sources.push(
       { url: buildDownloadUrl(repoUrl, branch), name: "codeload.github.com", timeout: TIMEOUT_FAST },
@@ -231,6 +230,7 @@ function buildDownloadSources(repoUrl: string, branch: string, giteeUrl?: string
     try { name = new URL(repoUrl).hostname; } catch { /* local paths are Git-only */ }
     sources.push({ url: buildDownloadUrl(repoUrl, branch), name, timeout: TIMEOUT_SLOW });
   }
+  if (giteeUrl) sources.push({ url: buildDownloadUrl(giteeUrl, branch), name: "gitee.com", timeout: TIMEOUT_FAST });
   return sources;
 }
 
@@ -364,17 +364,20 @@ async function downloadArchive(
   throw new Error(`所有 HTTP 下载源均不可用:\n${errors.map((error) => `  - ${error}`).join("\n")}`);
 }
 
-/** Git clones have a bounded lifetime and preserve useful stderr diagnostics. */
-async function gitCloneTemplate(repoUrl: string, branch: string, targetDir: string, spinner?: import("ora").Ora, signal?: AbortSignal): Promise<void> {
+/** Bound both the Git process and any helper still holding a pipe on cancellation. */
+async function runGit(args: string[], signal?: AbortSignal, spinner?: import("ora").Ora, timeout = GIT_TIMEOUT_MS): Promise<string> {
   throwIfAborted(signal);
   return new Promise((resolve, reject) => {
-    const proc = spawn("git", ["clone", "--depth=1", "--single-branch", "--branch", branch, "--", repoUrl, targetDir], {
-      stdio: ["ignore", "ignore", "pipe"],
+    const proc = spawn("git", args, {
+      stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
       detached: process.platform !== "win32",
       windowsHide: true,
     });
     let stderr = "";
+    let stdout = "";
+    proc.stdout?.on("data", chunk => { stdout = (stdout + chunk.toString()).slice(-8192); });
+    const action = args[0] === "-C" ? args[2] : args[0];
     let stopped: Error | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const killTree = (signal: NodeJS.Signals) => {
@@ -393,7 +396,7 @@ async function gitCloneTemplate(repoUrl: string, branch: string, targetDir: stri
       killTimer.unref();
     };
     const cancel = () => stop(abortError());
-    const timer = setTimeout(() => stop(new Error("git clone 超时（120 秒）")), GIT_TIMEOUT_MS);
+    const timer = setTimeout(() => stop(new Error(`git ${action} 超时（${timeout / 1000} 秒）`)), timeout);
     signal?.addEventListener("abort", cancel, { once: true });
     const cleanup = () => {
       clearTimeout(timer);
@@ -415,15 +418,70 @@ async function gitCloneTemplate(repoUrl: string, branch: string, targetDir: stri
     proc.on("close", (code) => {
       cleanup();
       if (stopped) reject(stopped);
-      else if (code === 0) resolve();
-      else reject(new Error(`git clone 失败 (exit ${code}): ${errorDetail(stderr.trim() || "无错误详情")}`));
+      else if (code === 0) resolve(stdout);
+      else reject(new Error(`git ${action} 失败 (exit ${code}): ${errorDetail(stderr.trim() || "无错误详情")}`));
     });
     // An AbortSignal can change while the child is being created.
     if (signal?.aborted) cancel();
   });
 }
 
-/** Fresh cache for 24 hours; stale cache is an explicit offline fallback. */
+/** Only a Git tag or a full commit may be pinned. Never substitute a branch, ZIP or mirror. */
+async function pinnedTemplate(repoUrl: string, raw: string, options: DownloadOptions): Promise<DownloadedTemplate> {
+  const { signal, spinner, noCache } = options;
+  const ref = parseTemplateRef(raw);
+  const byId = commitId.test(ref);
+  const cacheKey = (id: string) => "commit:" + id;
+  const cached = !noCache && byId ? await getCachedTemplate(repoUrl, cacheKey(ref)) : null;
+  throwIfAborted(signal);
+  if (cached && cached.entry.revision === ref) {
+    return {
+      path: cached.path, source: cached.entry.source, fromCache: true, cachedAt: cached.entry.downloadedAt,
+      ref, revision: ref, freshness: "pinned",
+    };
+  }
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "robot-ref-"));
+  const git = (...args: string[]) => runGit(["-C", dir, ...args], signal, spinner);
+  try {
+    report("核对指定模板版本 · " + ref, spinner);
+    await git("init", "--quiet");
+    await git("fetch", "--depth=1", "--no-tags", "--", repoUrl, byId ? ref : "refs/tags/" + ref);
+    await git("checkout", "--quiet", "--detach", "FETCH_HEAD");
+    const revision = await readGitRevision(dir, signal);
+    if (byId && revision !== ref) throw new Error("下载结果与指定提交不符");
+    await fs.remove(path.join(dir, ".git"));
+    await validateProject(dir);
+    throwIfAborted(signal);
+    const source = errorDetail("Git: " + repoUrl);
+    if (!noCache) await saveToCache(repoUrl, dir, cacheKey(revision), source, revision);
+    throwIfAborted(signal);
+    return { path: dir, cleanupPath: dir, source, ref, revision, fromCache: false, freshness: "pinned" };
+  } catch (error) {
+    await fs.remove(dir).catch(() => {});
+    throwIfAborted(signal);
+    throw new Error("无法获取指定模板版本 " + ref + "。请检查 Git、仓库权限和标签或完整提交号。未切换到其他版本。\n" + errorDetail(error));
+  }
+}
+
+/** Revalidate the exact branch. An empty successful answer means the branch was removed. */
+async function remoteRevision(url: string, branch: string, signal?: AbortSignal): Promise<string | undefined> {
+  const target = "refs/heads/" + branch;
+  let output: string;
+  try {
+    output = await runGit(["ls-remote", "--refs", "--", url, target], signal, undefined, 5000);
+  } catch {
+    throwIfAborted(signal);
+    return undefined;
+  }
+  if (!output.trim()) throw new Error("主仓库中已找不到分支 " + branch + "，请检查模板配置。");
+  for (const line of output.split(/\r?\n/)) {
+    const [hash, name] = line.split("\t");
+    if (name === target && commitId.test(hash)) return hash.toLowerCase();
+  }
+  return undefined;
+}
+
+/** A warm cache saves bandwidth, never a known update. */
 export async function downloadTemplate(
   template: Pick<TemplateConfig, "repoUrl" | "branch" | "giteeUrl">,
   options: DownloadOptions = {},
@@ -431,6 +489,7 @@ export async function downloadTemplate(
   const { spinner, noCache, signal } = options;
   throwIfAborted(signal);
   if (!template?.repoUrl) throw new Error("模板缺少仓库地址");
+  if (options.ref !== undefined) return pinnedTemplate(template.repoUrl, options.ref, options);
   const branch = template.branch || "main";
   const giteeUrl = options.giteeUrl || template.giteeUrl;
   const cached = noCache ? null : await getCachedTemplate(template.repoUrl, branch);
@@ -438,38 +497,52 @@ export async function downloadTemplate(
     throwIfAborted(signal);
     if (!cached) throw new Error("缓存不存在");
     const source = cached.entry.source || cached.entry.repoUrl;
-    const message = `${offline ? "网络下载失败，使用过期缓存" : "使用24小时内缓存"}：${cached.entry.downloadedAt} · ${source}。使用 --no-cache 强制重新下载`;
-    if (offline) console.log(`\n  ${chalk.yellow(message)}`);
-    else report(message, spinner);
-    return { path: cached.path, source, fromCache: true, cachedAt: cached.entry.downloadedAt, revision: cached.entry.revision };
+    report((offline ? "未确认远端版本，使用本地缓存" : "远端提交未变，复用模板") + " · " + cached.entry.downloadedAt, spinner);
+    return {
+      path: cached.path, source, fromCache: true, cachedAt: cached.entry.downloadedAt,
+      revision: cached.entry.revision, freshness: offline ? "offline" : "verified",
+    };
   };
-  if (cached?.fresh) return useCache(false);
+  let knownHead: string | undefined;
+  if (cached) {
+    report("正在核对主仓库 " + branch + " 的最新提交…", spinner);
+    knownHead = await remoteRevision(template.repoUrl, branch, signal);
+    const mirror = giteeUrl && /gitee/i.test(cached.entry.source || "");
+    if (!mirror && knownHead && knownHead === cached.entry.revision) return useCache(false);
+    if (!mirror && !knownHead && cached.fresh && cached.entry.revision) return useCache(true);
+  }
   const cloneSources = [
-    ...(giteeUrl ? [{ url: giteeUrl, name: "Gitee" }] : []),
     { url: template.repoUrl, name: "Git" },
+    ...(giteeUrl ? [{ url: giteeUrl, name: "Gitee" }] : []),
   ];
   const errors: string[] = [];
   for (const source of cloneSources) {
     throwIfAborted(signal);
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "robot-git-"));
     try {
-      report(`下载模板：${source.name} · ${branch}`, spinner);
-      await gitCloneTemplate(source.url, branch, tempDir, spinner, signal);
+      report("下载模板：" + source.name + " · " + branch, spinner);
+      await runGit(["clone", "--depth=1", "--single-branch", "--branch", branch, "--", source.url, tempDir], signal, spinner);
       const revision = await readGitRevision(tempDir, signal);
+      if (knownHead && revision !== knownHead) throw new Error("下载的提交与刚核对的主仓库不同");
       await fs.remove(path.join(tempDir, ".git"));
       await validateProject(tempDir);
       throwIfAborted(signal);
-      const sourceName = errorDetail(`${source.name}: ${source.url}`);
+      const sourceName = errorDetail(source.name + ": " + source.url);
       if (!noCache) await saveToCache(template.repoUrl, tempDir, branch, sourceName, revision);
       throwIfAborted(signal);
-      return { path: tempDir, cleanupPath: tempDir, source: sourceName, fromCache: false, revision };
+      const freshness = source.name === "Git" || knownHead ? "verified" : "unverified";
+      return { path: tempDir, cleanupPath: tempDir, source: sourceName, fromCache: false, revision, freshness };
     } catch (error) {
       await fs.remove(tempDir).catch(() => {});
       throwIfAborted(signal);
       const detail = errorDetail(error);
-      errors.push(`${source.name}: ${detail}`);
+      errors.push(source.name + ": " + detail);
       if (detail === "GIT_NOT_FOUND") break;
     }
+  }
+  if (knownHead) {
+    throw new Error("模板下载失败。主仓库当前提交为 " + knownHead.slice(0, 12) +
+      "，已停止使用未核实的模板。请检查 Git 网络后重试。\n" + errors.join("\n"));
   }
   try {
     const result = await downloadArchive(template.repoUrl, branch, giteeUrl, spinner, signal);
@@ -480,11 +553,11 @@ export async function downloadTemplate(
       if (result.cleanupPath) await fs.remove(result.cleanupPath).catch(() => {});
       throw error;
     }
-    return result;
+    return { ...result, freshness: "unverified" };
   } catch (error) {
     throwIfAborted(signal);
     if (cached) return useCache(true);
     errors.push(errorDetail(error));
-    throw new Error(`模板下载失败，所有方式均不可用:\n${errors.map((detail) => `  - ${detail}`).join("\n")}`);
+    throw new Error("模板下载失败，所有方式均不可用:\n" + errors.map(detail => "  - " + detail).join("\n"));
   }
 }
