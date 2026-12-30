@@ -9,6 +9,7 @@ export type Capabilities = {
   platform: Platform;
   source: "defaults" | "manifest" | "unsupported";
   brand: boolean;
+  brandMode?: "native-v1";
   start?: string;
   checks: string[];
   warning?: string;
@@ -48,6 +49,7 @@ export function resolveCapabilities(template: Template, scripts: Record<string, 
   if (declaration === undefined) return result;
   if (!object(declaration) || declaration.version !== 1 || declaration.platform !== platform
     || (declaration.brand !== undefined && typeof declaration.brand !== "boolean")
+    || (declaration.brandMode !== undefined && declaration.brandMode !== "native-v1")
     || (declaration.startScript !== undefined && !scriptName(declaration.startScript))
     || (declaration.checkScripts !== undefined && (!Array.isArray(declaration.checkScripts)
       || declaration.checkScripts.length > 16 || !declaration.checkScripts.every(scriptName)))) {
@@ -56,6 +58,7 @@ export function resolveCapabilities(template: Template, scripts: Record<string, 
   }
   result.source = "manifest";
   result.brand = supportsBrand && declaration.brand !== false;
+  if (result.brand && declaration.brandMode === "native-v1") result.brandMode = "native-v1";
   if (available(declaration.startScript)) result.start = declaration.startScript;
   if (Array.isArray(declaration.checkScripts)) {
     result.checks = [...new Set(declaration.checkScripts.filter(available))];

@@ -103,13 +103,19 @@ function login(elements: Element[], content: string): Edit[] {
   ];
 }
 
+/** 仅接受已验收的两代静态图表达式。原有条件表达式必须整体作为自定义图片的回退。 */
+function logoFallback(source: string, supported: readonly string[]): string {
+  check(supported.includes(source));
+  return "robotBrand.logo || " + (source.includes("?") ? "(" + source + ")" : source);
+}
+
 function menu(elements: Element[]): Edit[] {
   const item = (tag: string, name: string) =>
     one(elements.filter((node) => node.tag === tag && hasClass(node, name)));
   const image = item("img", "menu-top__logo");
   const video = item("video", "menu-top__logo");
   check(video.props.some((p) => p.type === 7 && p.name === "else"));
-  const prop = (name: string, expected: string) => {
+  const prop = (name: string, ...supported: string[]) => {
     const binding = one(
       image.props.filter(
         (p) =>
@@ -118,12 +124,12 @@ function menu(elements: Element[]): Edit[] {
           (name !== "bind" || (p.arg?.type === 4 && p.arg.content === "src")),
       ),
     );
-    check(binding.type === 7 && binding.exp?.loc.source === expected);
-    return replace(binding.exp.loc, "robotBrand.logo || " + expected);
+    check(binding.type === 7 && binding.exp);
+    return replace(binding.exp.loc, logoFallback(binding.exp.loc.source, supported));
   };
   return [
     prop("if", "reduceMotion || videoFailed"),
-    prop("bind", "logoPoster"),
+    prop("bind", "logoPoster", "reduceMotion ? '/robot-admin.svg' : logoPoster"),
     displayText(item("span", "menu-top__title"), "Robot Admin", "robotBrand.title"),
     displayText(item("span", "sr-only"), "Robot Admin", "robotBrand.title"),
     displayText(
@@ -210,28 +216,26 @@ function layout(body: Statements, content: string): Edit[] {
     check(p.type === "ObjectProperty" && p.value.type === "StringLiteral" && p.value.value === expected);
     return scriptEdit(p.value, expression);
   };
-  const logo = (name: string, expected: string, expression: string) => {
+  const logo = (name: "logoSrc" | "logoType") => {
     const p = field(name);
     check(p.type === "ObjectMethod" && p.kind === "get");
     const statement = one(p.body.body);
     check(statement.type === "ReturnStatement" && statement.argument?.type === "ConditionalExpression");
-    const edit = scriptEdit(statement.argument, expression);
-    check(content.slice(edit.start, edit.end) === expected);
-    return edit;
+    const source = content.slice(statement.argument.start!, statement.argument.end!);
+    if (name === "logoType") {
+      check(source === "staticLogo.value ? 'image' : 'video'");
+      return scriptEdit(statement.argument, "robotBrand.logo || " + source);
+    }
+    return scriptEdit(statement.argument, logoFallback(source, [
+      "staticLogo.value ? '/menu-logo-poster.png' : '/menu-logo.webm'",
+      "staticLogo.value ? '/robot-admin.svg' : '/menu-logo.webm'",
+    ]));
   };
   return [
     copy("name", "Robot Admin", "robotBrand.title"),
     copy("subtitle", "机器人管理系统", "robotBrand.subtitle || '机器人管理系统'"),
-    logo(
-      "logoSrc",
-      "staticLogo.value ? '/menu-logo-poster.png' : '/menu-logo.webm'",
-      "robotBrand.logo || (staticLogo.value ? '/menu-logo-poster.png' : '/menu-logo.webm')",
-    ),
-    logo(
-      "logoType",
-      "staticLogo.value ? 'image' : 'video'",
-      "robotBrand.logo || staticLogo.value ? 'image' : 'video'",
-    ),
+    logo("logoSrc"),
+    logo("logoType"),
   ];
 }
 

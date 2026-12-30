@@ -234,6 +234,15 @@ describe("read-only project doctor", () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it("reports skipped branding without blocking startup", async () => {
+    await fs.outputJson(file(".robot-cli/project.json"), {
+      ...record, capabilities: { ...record.capabilities, branding: "unavailable" },
+    });
+    await runDoctor({ project });
+    expect(text()).toContain("创建时未识别品牌入口");
+    expect(process.exitCode).toBeUndefined();
+  });
+
   it("keeps --no-brand and legacy projects independent of brand setup", async () => {
     await fs.outputJson(file(".robot-cli/project.json"), { ...record, capabilities: undefined });
     await fs.outputJson(file("src/brand.config.json"), { title: "" });

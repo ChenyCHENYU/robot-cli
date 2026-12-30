@@ -1,6 +1,6 @@
 {
   "name": "@agile-team/robot-cli",
-  "version": "3.4.0",
+  "version": "3.4.1",
   "description": "Robot 生态项目脚手架：创建 PC 管理后台与移动 H5，按模板运行约定初始化",
   "type": "module",
   "packageManager": "bun@1.3.14",

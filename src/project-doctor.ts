@@ -83,5 +83,7 @@ export async function inspectProject(root: string): Promise<Check[]> {
   else add("启动脚本", standard ? "error" : "warn", "未找到启动入口，请核对 package.json 的 scripts 与模板说明。");
   if (caps.checks.length && !conflict) add("检查脚本", "info", caps.checks.map(script => manager + " run " + script).join(" · "));
   if (standard && record?.branding === "configured") checks.push(await checkBrand(project));
+  if (standard && record?.branding === "unavailable")
+    add("品牌配置", "warn", "创建时未识别品牌入口，保留了模板原有展示。请核对 ROBOT_PROJECT.md 和模板版本。");
   return checks;
 }

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.4.1] - 2026-12-30
+
+- PC 和 H5 标准模板可通过 `brandMode: "native-v1"` 声明原生品牌能力。创建时只更新标题，保留模板的 Logo、副标题、版权和扩展设置。
+- 兼容旧版 PC 的静态 Logo 与动画两种布局。无法确认品牌入口时保持原样，`robot doctor --project` 会提示创建时的处理结果。
+- 刷新首次创建、功能选择与启动指引的真实终端截图。
+
 ## [3.4.0] - 2026-12-30
 
 - 有缓存时先核对远端分支提交。支持 `--ref` 固定标签或完整提交号，区分已核对、离线复用、备用来源和固定版本。

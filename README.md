@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.0/docs/assets/robot-admin.svg" alt="Robot" width="76" height="76">
+  <img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.1/docs/assets/robot-admin.svg" alt="Robot" width="76" height="76">
 </p>
 
 <h1 align="center">Robot CLI</h1>
 
-<p align="center">创建 Robot Admin 管理后台和 Robot H5 移动应用。先预览方案，再生成项目，随时回看启动指引。</p>
+<p align="center">创建 Robot Admin 管理后台和 Robot H5 移动应用。选择功能、设置品牌，按项目指引启动。</p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@agile-team/robot-cli"><img alt="npm 版本" src="https://img.shields.io/npm/v/@agile-team/robot-cli?color=4767db"></a>
@@ -13,37 +13,48 @@
 </p>
 
 <p align="center">
-  <a href="#快速开始">快速开始</a> · <a href="#选择模板">选择模板</a> · <a href="#第一次启动">第一次启动</a> · <a href="#调整品牌">调整品牌</a> · <a href="#常用命令">常用命令</a> · <a href="#排查问题">排查问题</a>
+  <a href="#快速开始">快速开始</a> · <a href="#选择模板">选择模板</a> · <a href="#第一次启动">第一次启动</a> · <a href="#调整品牌">调整品牌</a> · <a href="#排查问题">排查问题</a> · <a href="#常用命令">命令速查</a> · <a href="#模板版本与缓存">模板版本</a>
 </p>
 
 ## 快速开始
 
-建议使用 **Node.js 24**。先走一遍向导，预览不会下载模板、安装项目依赖或创建项目目录。
+推荐 **Node.js 24**。在准备存放项目的目录运行下面的命令，直接使用 npm 上最新版 Robot CLI。
 
 ```bash
-npx @agile-team/robot-cli@latest create --dry-run
+npx @agile-team/robot-cli@latest create
 ```
 
-确认后移除 `--dry-run` 即可创建。经常使用时可以全局安装，以下示例使用 `robot` 命令。
+只想看看创建计划，可以在命令末尾加 `--dry-run`。预览不会下载项目模板、创建项目目录或安装项目依赖。
+
+<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.1/docs/assets/create.png" width="760" alt="创建向导第一步。黄色光标停在 PC 管理后台，下方显示所用技术和可用按键"></p>
+
+| 向导步骤 | 你要做什么 |
+| --- | --- |
+| 1 · 项目与用途 | 用 `↑` `↓` 移动黄色 `›`，按回车选择 PC 或 H5。输入目录名，PC 可继续选择要保留的功能 |
+| 2 · 产品与初始化 | 输入产品名称或回车沿用默认名称。选择立即安装依赖，或先生成项目文件 |
+| 3 · 确认创建 | 检查目录、模板来源、包管理器和 Git 设置。按完成页提供的命令[启动项目](#第一次启动) |
+
+`Ctrl+C` 可取消向导。多选时用空格切换，`[x]` 表示选中，`✓` 表示步骤已完成。需要纯文本时使用 `robot --no-color create` 或设置 `NO_COLOR=1`。
+
+**经常使用**　全局安装或更新后，可直接使用下文中的 `robot` 命令。
 
 ```bash
 npm install -g @agile-team/robot-cli@latest
+robot --version
 robot create
 ```
 
-使用 Bun 可运行 `bunx @agile-team/robot-cli@latest create`。`@latest` 选择 npm 已发布的 CLI。模板直接从公开 Git 仓库或本机缓存获取，维护模板无需另发 npm 包。已有缓存时先核对远端提交。复用指定版本可用 [`--ref`](#模板版本与缓存)。体验仓库中尚未发布的改动请用[本地构建](#本地开发与验收)。
-
-<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.0/docs/assets/create.png" width="760" alt="创建向导第一步。黄色光标停在 PC 管理后台，下方显示所用技术和可用按键"></p>
-
-**怎么操作**　`↑` `↓` 移动焦点，`空格` 勾选或取消多选项，`回车` 确认或接受默认值，`Ctrl+C` 取消。黄色 `›` 指向当前选项，`[x]` 表示已勾选，`✓` 表示已完成。可用 `robot --no-color create` 或设置 `NO_COLOR=1` 关闭颜色。
+使用 Bun 可运行 `bunx @agile-team/robot-cli@latest create`。CLI 来自 npm，标准模板来自公开 Git 仓库。已有缓存时先核对上游提交，固定版本见[模板版本与缓存](#模板版本与缓存)。
 
 ## 选择模板
 
 | 你要做什么 | 创建命令 | 模板运行要求 |
 | --- | --- | --- |
-| PC 管理后台，保留系统管理 | `robot create my-admin -t robot-admin` | Node ≥22.18.0，Bun ≥1.4.2 |
-| 移动浏览器或企业 WebView | `robot create my-mobile -t robot-h5` | Node `^22.13.0` 或 `^24.0.0`，pnpm `11.8.0` |
+| PC 管理后台，默认保留系统管理 | `robot create my-admin -t robot-admin --yes` | Node ≥22.18.0，Bun ≥1.4.2 |
+| 移动浏览器或企业 WebView | `robot create my-mobile -t robot-h5 --yes` | Node `^22.13.0` 或 `^24.0.0`，pnpm `11.8.0` |
 | 体验多包或微前端架构 | `robot create --advanced` | 按所选分支的说明配置 |
+
+前两条命令使用默认设置并直接创建，请使用尚不存在的目录名。希望逐步确认时移除 `--yes`。
 
 CLI 本身支持 Node 20.12 及以上的 20.x，或 Node 22 及以上。创建时还会读取下载模板的 `package.json` 或 manifest。Node 不兼容时会在写入项目前停止。缺少合适的包管理器时先保留项目文件，补齐工具后再安装依赖。
 
@@ -57,11 +68,15 @@ CLI 本身支持 Node 20.12 及以上的 20.x，或 Node 22 及以上。创建�
 | `full` | 浏览全部功能、参考示例 | 完整保留模板 |
 | `custom` | 自己决定保留哪些功能 | 逐项选择，允许全部取消。共享功能和行业样例仍保留 |
 
+在向导中选择「自定义」，或运行下方命令直接进入功能选择。
+
 ```bash
 robot create portal-admin -t robot-admin --preset custom
 ```
 
-<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.0/docs/assets/custom.png" width="760" alt="PC 多选界面。组件演示与系统管理已经勾选，当前焦点位于尚未勾选的分析仪表盘"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.1/docs/assets/custom.png" width="760" alt="PC 多选界面。组件演示与系统管理已经勾选，当前焦点位于尚未勾选的分析仪表盘"></p>
+
+上图是从 `robot create` 逐步选择的结果，已勾选「组件演示与预览」和「系统管理」。此时按空格会再选中「分析仪表盘」，直接回车则仅保留已勾选项和基础功能。
 
 精简时同步处理相关菜单、路由、登录页依赖和受影响的组件测试。遇到无法安全识别的模板结构会停止。先用 `--preset full` 保留完整项目，排查时请附上模板提交号。
 
@@ -92,11 +107,13 @@ robot create minimal-admin --yes --keep none --dry-run
 
 [Robot_H5](https://github.com/ChenyCHENYU/Robot_H5) 使用自己的初始化脚本和 pnpm。开发默认使用本地演示，正式集成需要核对 wl-mbase 宿主授权。H5 不使用 PC 的精简规则。
 
+下面用「现场作业」演示指定产品名称。命令会跳过 Git 和依赖安装，完成页列出接下来要执行的命令。
+
 ```bash
 robot create mobile-demo -t robot-h5 --title "现场作业" --yes --no-git --skip-install
 ```
 
-<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.0/docs/assets/finish.png" width="760" alt="H5 创建完成页。显示模板真实提交、跳过 Git 和安装的状态，以及 pnpm 启动命令和首次验证事项"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.1/docs/assets/finish.png" width="760" alt="H5 创建完成页。显示模板真实提交、跳过 Git 和安装的状态，以及 pnpm 启动命令和首次验证事项"></p>
 
 **部署方式可选**　默认沿用模板的部署预设。独立应用使用自己的登录服务，宿主集成由 wl-mbase 提供身份。本地 `pnpm run dev` 仍使用模板的演示模式。
 
@@ -129,18 +146,26 @@ robot create my-app --from https://github.com/org/repo --skip-install
 
 ## 第一次启动
 
-**按完成页的命令操作。** 默认尝试初始化 Git `main` 并安装依赖。已安装时直接运行启动命令。先生成文件或安装失败时，在项目目录执行一次对应的 `install`。
+**先进入创建的目录。** 默认尝试初始化 Git `main` 并安装依赖。若完成页提示依赖已安装，直接运行启动命令即可。上面的 H5 示例跳过了安装，首次启动需要执行三步。
+
+```bash
+cd mobile-demo
+pnpm install
+pnpm run dev
+```
+
+其他项目按完成页列出的包管理器和脚本启动。关闭终端后，在项目目录执行 `robot info --start` 可重新查看。
 
 | 项目 | 安装与启动 | 第一次看哪里 |
 | --- | --- | --- |
 | PC | `bun install` → `bun run dev` | 在 `envs/.env` 核对端口，用测试账号检查登录、菜单和刷新后的权限 |
 | H5 | `pnpm install` → `pnpm run dev` | 打开 Vite 打印的完整地址，保留路径前缀，检查 Mock 登录、首页和移动导航 |
 
-### 调整品牌
+## 调整品牌
 
-项目目录决定包名。标准 PC、H5 项目在产品名称处直接回车或使用 `--yes` 时，分别沿用 **Robot Admin** 和 **Robot H5**。需要改名时填写产品名称或传 `--title`。
+项目目录决定包名。向导中的「产品名称」决定标题，直接回车默认使用 **Robot Admin** 或 **Robot H5**。非交互创建时用 `--title` 指定名称。
 
-当完成页显示“品牌配置”时，修改生成项目的 `src/brand.config.json` 即可。以下是 PC 默认配置，H5 默认标题为 `Robot H5`。
+当完成页显示「品牌配置」时，打开 `src/brand.config.json`。以下是 PC 默认值，H5 的默认标题为 `Robot H5`。
 
 ```json
 {
@@ -151,11 +176,22 @@ robot create my-app --from https://github.com/org/repo --skip-install
 }
 ```
 
-- **换标识**　把图片放在 `public/brand/logo.svg`，将 `logo` 填为 `brand/logo.svg`。支持本地 SVG、PNG、JPG、JPEG、WebP，部署前缀由 Vite 补齐。留空沿用原图和动画。
-- **看效果**　保留四个字段，标题必填，其他字段留空沿用原文案。修改后重启开发服务或重新构建。检查加载页、登录页，PC 再看菜单、页脚和浏览器标题。H5 页面标题仍由路由或宿主管理。
-- **保留模板**　`--no-brand` 跳过品牌接入，项目本身的标题初始化照常执行。遇到未识别的页面结构会提示并保留原视图。自定义仓库、进阶架构和存量项目不会自动改造。
+1. **改名称**　填写 `title`，保留全部四个字段。副标题和版权可留空，沿用模板文案。
+2. **换 Logo**　将图片放在 `public/brand/logo.svg`，把 `logo` 设为 `"brand/logo.svg"`。支持本地 SVG、PNG、JPG、JPEG、WebP。留空沿用原图和动画。
+3. **看效果**　重启开发服务或重新构建。检查加载页和登录页，PC 再检查菜单、页脚和浏览器标题。H5 页面标题由路由或宿主管理。
 
-### 联调与回看
+### 新旧模板如何处理品牌
+
+| 创建时的情况 | 项目中会发生什么 |
+| --- | --- |
+| 新版标准模板声明了 `native-v1` | 模板已接入品牌配置。CLI 只同步配置中的 `title`，保留 Logo、副标题、版权和扩展字段，页面与构建插件由模板维护 |
+| 用 `--ref` 选择旧版标准模板 | CLI 识别已适配的旧结构后接入同一份配置。PC 兼容原有动画和减少动态效果时的静态图 |
+| 指定 `--no-brand` | 跳过品牌接入和同步。新版模板自带的配置、标题与标识保持原值，旧版不新增品牌文件。普通项目标题仍会初始化 |
+| 无法识别品牌入口 | 保留原展示并在创建时提示。运行 `robot doctor --project` 查看记录，按模板说明核对标题与资源 |
+
+`--no-brand` 适合原样保留模板品牌。如果同时传入 `--title`，项目配置里的名称与登录页显示的名称可能不同。自定义仓库、进阶架构和已经生成的项目不会自动改造。
+
+## 联调与回看
 
 **PC 联调**　在 `envs/.env.development.local` 按项目配置 `VITE_AUTH_MODE`、`VITE_DATA_MODE` 和 `VITE_API_BASE`，修改后重启。开发模式下 `.env.development` 中的同名值会覆盖 `.env.local`。勿用真实密码测试 Mock 登录。
 
@@ -171,6 +207,32 @@ robot info ./mobile-demo    # 从上级目录查看指定项目
 
 - `ROBOT_PROJECT.md` 保存创建时的启动、配置和检查说明。
 - `.robot-cli/project.json` 记录模板、分支、包版本、提交、缓存来源与创建时间。归档无法确认提交时会标为未提供。H5 自带的 `.jhlc/project.json` 也会保留。
+
+## 排查问题
+
+**创建前查环境，创建后查项目。** 下载失败时在任意目录运行 `robot doctor -t robot-admin` 或 `robot doctor -t robot-h5`。已经生成项目时，进入项目目录执行以下命令。
+
+```bash
+robot doctor --project
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.1/docs/assets/doctor.png" width="760" alt="mobile-demo 项目本地诊断。提示尚未安装依赖，并列出 pnpm install、启动脚本与品牌配置"></p>
+
+上图来自使用 `--skip-install` 的 H5 示例。看到「未发现安装结果」时，先核对包管理器和脚本，再运行 `pnpm install`。
+
+项目诊断只读取本地文件，检查创建记录、运行要求、包管理器、锁文件、安装痕迹、启动脚本和品牌配置。它不会联网、执行项目脚本或逐项校验依赖。存在阻断问题时退出码为 1，仅有提醒时为 0。
+
+| 现象 | 建议操作 |
+| --- | --- |
+| 目录已经存在 | `--yes` 不覆盖。交互创建需要再次确认，生成失败时尝试恢复原目录。成功后保留同级隐藏备份并打印路径，确认后再自行清理 |
+| 依赖安装失败 | 已生成的文件会保留，命令返回失败状态。按完成页进入项目重试安装，替换旧目录时留意备份路径 |
+| 下载失败，但 npm 正常 | `robot doctor -t robot-admin` 或 `robot doctor -t robot-h5` 分开检查仓库与 npm。`--skip-install` 只跳过项目依赖安装 |
+| 模板看上去偏旧 | 检查创建记录中的提交和来源。用 `--no-cache` 重试，留意是否用了滞后的镜像 |
+| 找不到创建记录 | 确认当前路径包含 `.robot-cli/project.json`。缺少记录的旧项目请查看模板 README 和 `package.json` |
+| PC 能登录却没有菜单 | 核对当前公司、账号角色、菜单授权和权限接口响应 |
+| H5 首页能打开，刷新后 404 | 核对部署路径和服务器回退到 `index.html` 的配置 |
+
+**模板来源**　优先用 Git 克隆主仓库，配置了镜像的模板可回退到 Gitee。Git 下载失败后尝试 HTTP ZIP，优先 GitHub 归档。镜像可能落后，包版本相同也要核对提交号。
 
 ## 常用命令
 
@@ -200,7 +262,7 @@ robot create reference-app --yes --preset full --no-cache
 | `-t, --template` · `--preset` | 选择模板和 PC 用途预设 |
 | `--title` · `--description` · `--author` | 分别设置应用标题、项目描述与作者 |
 | `--keep` | PC 自定义保留项，逗号分隔，全部取消用 `none` |
-| `--no-brand` | 不添加统一品牌配置，保留模板的展示逻辑 |
+| `--no-brand` | 跳过品牌同步，保留模板自带的配置与展示 |
 | `--package-manager` | 可选 Bun、pnpm、npm 或 Yarn，受目标模板约束 |
 | `--skip-install` · `--no-git` | 分别跳过安装和 Git 初始化 |
 | `--dry-run` | 只预览方案，提示已有目录冲突。远端模板要求在实际下载后确认 |
@@ -227,22 +289,6 @@ robot create replay-admin -t robot-admin --ref e0c53fdfaf2de5900ed7eb99b29a6557f
 
 标签会重新从原仓库读取。需要重复生成同一快照时，优先使用完整提交号，可命中之前按提交保存的缓存。模板版本与 CLI 版本、项目依赖版本分别管理。`--no-cache` 绕过缓存，`robot doctor --clear-cache` 清理本机所有模板缓存。
 
-## 排查问题
-
-先在生成项目内执行 `robot doctor --project`。它只读本地文件，检查创建记录、运行要求、包管理器、锁文件、安装痕迹、启动脚本和品牌配置。它不会联网、运行脚本或逐项校验依赖。发现阻断问题返回退出码 1，仅有提醒返回 0。
-
-| 现象 | 建议操作 |
-| --- | --- |
-| 目录已经存在 | `--yes` 不覆盖。交互创建需要再次确认，生成失败时尝试恢复原目录。成功后保留同级隐藏备份并打印路径，确认后再自行清理 |
-| 依赖安装失败 | 已生成的文件会保留，命令返回失败状态。按完成页进入项目重试安装，替换旧目录时留意备份路径 |
-| 下载失败，但 npm 正常 | `robot doctor -t robot-admin` 或 `robot doctor -t robot-h5` 分开检查仓库与 npm。`--skip-install` 只跳过项目依赖安装 |
-| 模板看上去偏旧 | 检查创建记录中的提交和来源。用 `--no-cache` 重试，留意是否用了滞后的镜像 |
-| 找不到创建记录 | 确认当前路径包含 `.robot-cli/project.json`。缺少记录的旧项目请查看模板 README 和 `package.json` |
-| PC 能登录却没有菜单 | 核对当前公司、账号角色、菜单授权和权限接口响应 |
-| H5 首页能打开，刷新后 404 | 核对部署路径和服务器回退到 `index.html` 的配置 |
-
-**模板来源**　优先用 Git 克隆主仓库，配置了镜像的模板可回退到 Gitee。Git 下载失败后尝试 HTTP ZIP，优先 GitHub 归档。镜像可能落后，包版本相同也要核对提交号。
-
 <details>
 <summary>模板维护者 · 可选的能力声明</summary>
 
@@ -254,7 +300,7 @@ robot create replay-admin -t robot-admin --ref e0c53fdfaf2de5900ed7eb99b29a6557f
   "robotCli": {
     "version": 1,
     "platform": "pc",
-    "brand": true,
+    "brandMode": "native-v1",
     "startScript": "dev",
     "checkScripts": ["typecheck", "build"]
   }
@@ -262,6 +308,7 @@ robot create replay-admin -t robot-admin --ref e0c53fdfaf2de5900ed7eb99b29a6557f
 ```
 
 - `platform` 对应已注册的 `pc`、`h5`、`advanced` 或 `custom`，不能用声明切换平台。`brand: false` 可关闭品牌接入，`true` 也仅对已适配的标准模板生效。
+- 仅当模板已自行接入 `src/brand.config.json`、`src/robot-brand.ts` 和 `vite.config.brand.ts` 时，才声明 `"brandMode": "native-v1"`。CLI 检查配置和文件后只同步 `title`。旧版模板可省略此字段。
 - 仅列出当前项目实际存在的脚本名。`robot info` 每次重新读取，不执行声明中的命令。版本、平台或字段不兼容时会提示，跳过品牌接入并按已有脚本给出指引。
 - H5 原有的初始化清单、运行环境和脚本校验仍然生效。只需按需添加上述扩展字段，不要用 PC 示例覆盖 H5 清单。
 

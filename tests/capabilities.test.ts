@@ -38,7 +38,7 @@ describe("optional template capabilities", () => {
     expect(await readProjectGuide(root)).toMatchObject({ start: "bun run dev", checks: [] });
   });
 
-  it.each([{ version: 2 }, { platform: "h5" }, { startScript: "dev && run" }, { checkScripts: ["--version"] }, { brand: "false" }])("refuses unsafe declarations %j", delta => {
+  it.each([{ version: 2 }, { platform: "h5" }, { startScript: "dev && run" }, { checkScripts: ["--version"] }, { brand: "false" }, { brandMode: "future" }])("refuses unsafe declarations %j", delta => {
     expect(resolveCapabilities(template, scripts, { ...declared, ...delta })).toMatchObject({
       source: "unsupported", start: "dev", brand: false, checks: ["build"],
     });
@@ -64,6 +64,44 @@ describe("optional template capabilities", () => {
     expect(await applyBrand(root, resolveCapabilities(template), "Market")).toBe("unavailable");
     expect(await fs.readFile(path.join(root, "index.html"), "utf8")).toBe("custom");
     expect(await fs.readdir(path.join(root, "src"))).toEqual(["views"]);
+  });
+
+  it.each([["pc", "robot-admin"], ["h5", "robot-h5"]])("updates only native %s title", async (platform, key) => {
+    const robotCli = { version: 1, platform, brandMode: "native-v1" };
+    await fs.writeJson(path.join(root, "template.manifest.json"), { schemaVersion: 1, robotCli });
+    const caps = await readCapabilities(root, { key });
+    expect(caps).toMatchObject({ brand: true, brandMode: "native-v1", source: "manifest" });
+    const config = { title: "Robot", subtitle: "A", copyright: "B", logo: "mark.svg", extra: { a: 1 } };
+    const file = path.join(root, brandFile);
+    await fs.outputJson(file, config);
+    const untouched = ["src/robot-brand.ts", "vite.config.brand.ts", "index.html", "src/views/login/index.vue"];
+    for (const part of untouched) await fs.outputFile(path.join(root, part), "future template");
+    expect(await applyBrand(root, caps, "Disabled", false)).toBe("disabled");
+    expect(await fs.readJson(file)).toEqual(config);
+    const title = "Robot & <Team>";
+    expect(await applyBrand(root, caps, title)).toBe("configured");
+    expect(await fs.readJson(file)).toEqual({ ...config, title });
+    for (const part of untouched) expect(await fs.readFile(path.join(root, part), "utf8")).toBe("future template");
+  });
+
+  it("rejects incomplete or linked native files without falling back to source edits", async () => {
+    const caps = resolveCapabilities(template, {}, { ...declared, brandMode: "native-v1" });
+    const file = path.join(root, brandFile);
+    const config = { title: "Robot", subtitle: "", copyright: "", logo: "" };
+    await fs.outputJson(file, config);
+    expect(await applyBrand(root, caps, "Ignored")).toBe("unavailable");
+    for (const part of ["src/robot-brand.ts", "vite.config.brand.ts"]) await fs.outputFile(path.join(root, part), "native");
+    for (const invalid of ["{", "null", "[]", "{}", JSON.stringify({ ...config, title: " " })]) {
+      await fs.writeFile(file, invalid);
+      expect(await applyBrand(root, caps, "Ignored")).toBe("unavailable");
+      expect(await fs.readFile(file, "utf8")).toBe(invalid);
+    }
+    await fs.unlink(file);
+    const target = path.join(root, "settings.json");
+    await fs.outputJson(target, config);
+    await fs.symlink(target, file);
+    expect(await applyBrand(root, caps, "Ignored")).toBe("unavailable");
+    expect(await fs.readJson(target)).toEqual(config);
   });
 
   it("does not overwrite project-owned branding or mutate on opt-out", async () => {

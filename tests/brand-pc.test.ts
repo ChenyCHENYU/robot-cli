@@ -48,6 +48,8 @@ const bridge = `export function useLayoutBridge() {
   })
   return provideLayoutContext(context)
 }`;
+const staticTop = top.replace(':src="logoPoster"', `:src="reduceMotion ? '/robot-admin.svg' : logoPoster"`);
+const staticBridge = bridge.replace("/menu-logo-poster.png", "/robot-admin.svg");
 const bottom = `<template><NLayoutFooter>
   <!-- 底部内容 -->
   Copyright MIT © 2025 by CHENY
@@ -156,6 +158,21 @@ describe("Robot PC brand adapter", () => {
     expect(edits.get(login)).not.toMatch(/(?<!\r)\n/);
   });
 
+  it("keeps reduced motion distinct from video failure and prioritizes the configured logo", () => {
+    const files = fixture();
+    files.set(menu, staticTop);
+    files.set(layout, staticBridge);
+    const edits = pcBrand(files);
+    const source = edits.get(menu)!;
+    expectCompiled(menu, source);
+    expect(source).toContain('v-if="robotBrand.logo || reduceMotion || videoFailed"');
+    expect(source).toContain(`:src="robotBrand.logo || (reduceMotion ? '/robot-admin.svg' : logoPoster)"`);
+    expect(source).toContain("const logoPoster = '/menu-logo-poster.png'");
+    expect(source).toContain('src="/menu-logo.webm" @error="videoFailed = true"');
+    expect(edits.get(layout)).toContain("robotBrand.logo || (staticLogo.value ? '/robot-admin.svg' : '/menu-logo.webm')");
+    expect(edits.get(layout)).toContain("robotBrand.logo || staticLogo.value ? 'image' : 'video'");
+  });
+
   it("keeps the three video cases verbatim and mounts an independent custom menu brand", () => {
     const files = fixture();
     files.set(menuSpec, menuSuite);
@@ -202,7 +219,11 @@ describe("Robot PC brand adapter", () => {
     [route, guard.replace("document.title", "account.title")],
     [route, guard.replace("\nconst DEFAULT_TITLE", "\nconst OTHER_TITLE")],
     [menu, top.replace("reduceMotion || videoFailed", "showAvatar")],
+    [menu, staticTop.replace("/robot-admin.svg", "/custom.svg")],
+    [menu, staticTop.replace(" : logoPoster", " : chooseLogo()")],
     [layout, bridge.replace("staticLogo.value", "getAvatar()")],
+    [layout, staticBridge.replace("/robot-admin.svg", "/custom.svg")],
+    [layout, staticBridge.replace("/menu-logo.webm", "/tenant-logo.webm")],
     [footer, bottom.replace("Copyright MIT", "Already branded")],
     [menuSpec, menuSuite.replace("await video.trigger('error')", "await retryVideo()")],
     [

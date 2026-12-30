@@ -59,10 +59,13 @@ try {
     assert.ok(match[1].startsWith(assetBase), 'Expected a versioned README image URL for npm');
     return match[1].slice(assetBase.length);
   });
-  assert.ok(assets.length >= 4, 'Expected a brand logo and three terminal captures');
+  for (const file of ['robot-admin.svg', 'create.png', 'custom.png', 'finish.png', 'doctor.png']) {
+    assert.ok(assets.includes('docs/assets/' + file), 'Missing versioned README image ' + file);
+  }
   for (const asset of assets) {
     const content = await readFile(path.join(installedRoot, asset));
     assert.ok(content.length > 0, `Missing README asset ${asset}`);
+    assert.deepEqual(content, await readFile(path.join(projectRoot, asset)), `Stale README asset ${asset}`);
   }
   const bin = path.join(installedRoot, 'bin/robot.js');
   assert.equal((await run(process.execPath, [bin, '--version'], consumer)).trim(), pkg.version);

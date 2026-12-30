@@ -58,10 +58,34 @@ async function readSource(root: string, relative: string) {
   }
 }
 
+// Native templates own the views and build hooks. Only the display name belongs to CLI setup.
+async function configureNative(project: string, name: string): Promise<Branding> {
+  let settings: Record<string, unknown>;
+  try {
+    const raw = await readSource(project, brandFile);
+    if (!raw || !name.trim()) return "unavailable";
+    settings = JSON.parse(raw);
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)
+      || typeof settings.title !== "string" || !settings.title.trim()
+      || !["subtitle", "logo", "copyright"].every(key => typeof settings[key] === "string"))
+      return "unavailable";
+    for (const file of [clientFile, pluginFile]) {
+      if (!(await readSource(project, file))?.trim()) return "unavailable";
+    }
+  } catch {
+    return "unavailable";
+  }
+  if (settings.title !== name) {
+    await fs.writeJson(path.join(project, brandFile), { ...settings, title: name }, { spaces: 2 });
+  }
+  return "configured";
+}
+
 /** Plan every edit against a known, newly copied template before changing any file. */
 export async function applyBrand(root: string, caps: Capabilities, name: string, enabled = true): Promise<Branding> {
   if (!enabled || !caps.brand || !["pc", "h5"].includes(caps.platform)) return "disabled";
   const project = await fs.realpath(root);
+  if (caps.brandMode === "native-v1") return configureNative(project, name);
   const pc = caps.platform === "pc";
   let changes: Map<string, string>;
   try {

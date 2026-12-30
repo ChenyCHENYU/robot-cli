@@ -98,12 +98,16 @@ async function buildGuide(
   const before: Hint[] = [];
   const more: Hint[] = [];
   let verify = "打开开发服务给出的地址，核对首页和主要操作。";
-  const branded = branding === "configured" && has(brandFile);
+  const preserved = caps.brandMode === "native-v1" && branding === "disabled";
+  const branded = (branding === "configured" || preserved) && has(brandFile);
   if (branded) {
-    before.push({ label: "品牌配置", value: brandFile + " · 标题、副标题、Logo 与版权" });
+    before.push({ label: "品牌配置", value: (preserved ? "已保留模板设置 · " : "") + brandFile + " · 标题、副标题、Logo 与版权" });
     more.push({ label: "更换标识", value: "图片放到 public/，logo 填相对文件名，如 brand/logo.svg。留空沿用模板，修改后重启。" });
   } else if (branding === "configured") {
     before.push({ label: "品牌配置", value: brandFile + " 已缺失，请从版本记录恢复。" });
+  }
+  if (branding === "unavailable") {
+    more.push({ label: "品牌配置", value: "未识别品牌入口，已保留模板原有展示。请检查模板版本和品牌文件。" });
   }
   if (caps.warning) more.push({ label: "模板声明", value: caps.warning });
   if (key === "robot-admin") {
