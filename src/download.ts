@@ -211,7 +211,7 @@ function report(message: string, spinner?: import("ora").Ora): void {
   else console.log(message);
 }
 
-function buildDownloadSources(repoUrl: string, branch: string, giteeUrl?: string): DownloadSource[] {
+function buildDownloadSources(repoUrl: string, branch: string): DownloadSource[] {
   const sources: DownloadSource[] = [];
   const gh = parseGitHubRepo(repoUrl);
   if (gh) {
@@ -230,7 +230,6 @@ function buildDownloadSources(repoUrl: string, branch: string, giteeUrl?: string
     try { name = new URL(repoUrl).hostname; } catch { /* local paths are Git-only */ }
     sources.push({ url: buildDownloadUrl(repoUrl, branch), name, timeout: TIMEOUT_SLOW });
   }
-  if (giteeUrl) sources.push({ url: buildDownloadUrl(giteeUrl, branch), name: "gitee.com", timeout: TIMEOUT_FAST });
   return sources;
 }
 
@@ -320,21 +319,33 @@ async function readGitRevision(cwd: string, signal?: AbortSignal): Promise<strin
   });
 }
 
+// GitHub's git archive writes the commit id into the ZIP end-of-directory comment.
+// Treat it as provenance only, never as proof of a match with a different known head.
+function archiveRevision(zip: Buffer): string | undefined {
+  const length = 40;
+  const offset = zip.length - length - 22;
+  if (offset < 0 || zip.readUInt32LE(offset) !== 0x06054b50 || zip.readUInt16LE(offset + 20) !== length) return;
+  const comment = zip.toString("latin1", offset + 22);
+  return commitId.test(comment) ? comment.toLowerCase() : undefined;
+}
+
 async function downloadArchive(
   repoUrl: string,
   branch: string,
-  giteeUrl: string | undefined,
+  knownHead: string | undefined,
   spinner?: import("ora").Ora,
   signal?: AbortSignal,
 ): Promise<DownloadedTemplate> {
   const errors: string[] = [];
-  for (const source of buildDownloadSources(repoUrl, branch, giteeUrl)) {
+  for (const source of buildDownloadSources(repoUrl, branch)) {
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       throwIfAborted(signal);
       let tempRoot: string | undefined;
       try {
         report(`下载模板：${source.name}${attempt > 1 ? `（重试 ${attempt - 1}）` : ""}`, spinner);
         const buffer = await fetchArchive(source, spinner, signal);
+        const revision = parseGitHubRepo(repoUrl) ? archiveRevision(buffer) : undefined;
+        if (knownHead && revision !== knownHead) throw new Error("ZIP 提交与主仓库不一致或无法核对");
         tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "robot-http-"));
         const tempZip = path.join(tempRoot, "template.zip");
         const tempExtract = path.join(tempRoot, "extract");
@@ -350,7 +361,7 @@ async function downloadArchive(
         if (!sourcePath) throw new Error("ZIP 中没有唯一的项目根目录");
         await validateProject(sourcePath);
         await fs.remove(tempZip);
-        return { path: sourcePath, cleanupPath: tempRoot, source: `HTTP/${source.name}`, fromCache: false };
+        return { path: sourcePath, cleanupPath: tempRoot, source: `HTTP/${source.name}`, revision, fromCache: false };
       } catch (error) {
         if (tempRoot) await fs.remove(tempRoot).catch(() => {});
         throwIfAborted(signal);
@@ -396,14 +407,21 @@ async function runGit(args: string[], signal?: AbortSignal, spinner?: import("or
       killTimer.unref();
     };
     const cancel = () => stop(abortError());
+    // --progress makes Git report activity even when stderr is piped. A stalled
+    // GitHub transport can switch to the archive without timing out a live clone.
+    const idle = action === "clone" && args.includes("--progress")
+      ? setTimeout(() => stop(new Error("GitHub 克隆 15 秒无进度，尝试主仓库压缩包")), 15_000)
+      : undefined;
     const timer = setTimeout(() => stop(new Error(`git ${action} 超时（${timeout / 1000} 秒）`)), timeout);
     signal?.addEventListener("abort", cancel, { once: true });
     const cleanup = () => {
       clearTimeout(timer);
+      if (idle) clearTimeout(idle);
       if (killTimer) clearTimeout(killTimer);
       signal?.removeEventListener("abort", cancel);
     };
     proc.stderr?.on("data", (chunk: Buffer) => {
+      if (!stopped) idle?.refresh();
       const text = chunk.toString();
       stderr = (stderr + text).slice(-8_192);
       if (spinner) {
@@ -509,55 +527,58 @@ export async function downloadTemplate(
     knownHead = await remoteRevision(template.repoUrl, branch, signal);
     const mirror = giteeUrl && /gitee/i.test(cached.entry.source || "");
     if (!mirror && knownHead && knownHead === cached.entry.revision) return useCache(false);
-    if (!mirror && !knownHead && cached.fresh && cached.entry.revision) return useCache(true);
+    if (!mirror && !knownHead && cached.fresh && cached.entry.revision && !parseGitHubRepo(template.repoUrl)) return useCache(true);
   }
   const cloneSources = [
     { url: template.repoUrl, name: "Git" },
     ...(giteeUrl ? [{ url: giteeUrl, name: "Gitee" }] : []),
   ];
   const errors: string[] = [];
+  let gitAvailable = true;
+  // Exhaust the canonical repository before contacting a potentially older mirror.
   for (const source of cloneSources) {
     throwIfAborted(signal);
-    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "robot-git-"));
+    if (gitAvailable) {
+      const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "robot-git-"));
+      try {
+        report("下载模板：" + source.name + " · " + branch, spinner);
+        const progress = parseGitHubRepo(source.url) ? ["--progress"] : [];
+        await runGit(["clone", ...progress, "--depth=1", "--single-branch", "--branch", branch, "--", source.url, tempDir], signal, spinner);
+        const revision = await readGitRevision(tempDir, signal);
+        if (knownHead && revision !== knownHead) throw new Error("下载的提交与刚核对的主仓库不同");
+        await fs.remove(path.join(tempDir, ".git"));
+        await validateProject(tempDir);
+        throwIfAborted(signal);
+        const sourceName = errorDetail(source.name + ": " + source.url);
+        if (!noCache) await saveToCache(template.repoUrl, tempDir, branch, sourceName, revision);
+        throwIfAborted(signal);
+        const freshness = source.name === "Git" || knownHead ? "verified" : "unverified";
+        return { path: tempDir, cleanupPath: tempDir, source: sourceName, fromCache: false, revision, freshness };
+      } catch (error) {
+        await fs.remove(tempDir).catch(() => {});
+        throwIfAborted(signal);
+        const detail = errorDetail(error);
+        errors.push(source.name + ": " + detail);
+        if (detail === "GIT_NOT_FOUND") gitAvailable = false;
+      }
+    }
+    if (knownHead && !parseGitHubRepo(source.url)) continue;
+    let result: DownloadedTemplate | undefined;
     try {
-      report("下载模板：" + source.name + " · " + branch, spinner);
-      await runGit(["clone", "--depth=1", "--single-branch", "--branch", branch, "--", source.url, tempDir], signal, spinner);
-      const revision = await readGitRevision(tempDir, signal);
-      if (knownHead && revision !== knownHead) throw new Error("下载的提交与刚核对的主仓库不同");
-      await fs.remove(path.join(tempDir, ".git"));
-      await validateProject(tempDir);
+      result = await downloadArchive(source.url, branch, knownHead, spinner, signal);
+      if (!noCache) await saveToCache(template.repoUrl, result.path, branch, result.source, result.revision);
       throwIfAborted(signal);
-      const sourceName = errorDetail(source.name + ": " + source.url);
-      if (!noCache) await saveToCache(template.repoUrl, tempDir, branch, sourceName, revision);
-      throwIfAborted(signal);
-      const freshness = source.name === "Git" || knownHead ? "verified" : "unverified";
-      return { path: tempDir, cleanupPath: tempDir, source: sourceName, fromCache: false, revision, freshness };
+      return { ...result, freshness: knownHead ? "verified" : "unverified" };
     } catch (error) {
-      await fs.remove(tempDir).catch(() => {});
+      if (result?.cleanupPath) await fs.remove(result.cleanupPath).catch(() => {});
       throwIfAborted(signal);
-      const detail = errorDetail(error);
-      errors.push(source.name + ": " + detail);
-      if (detail === "GIT_NOT_FOUND") break;
+      errors.push(errorDetail(error));
     }
   }
   if (knownHead) {
     throw new Error("模板下载失败。主仓库当前提交为 " + knownHead.slice(0, 12) +
       "，已停止使用未核实的模板。请检查 Git 网络后重试。\n" + errors.join("\n"));
   }
-  try {
-    const result = await downloadArchive(template.repoUrl, branch, giteeUrl, spinner, signal);
-    try {
-      if (!noCache) await saveToCache(template.repoUrl, result.path, branch, result.source);
-      throwIfAborted(signal);
-    } catch (error) {
-      if (result.cleanupPath) await fs.remove(result.cleanupPath).catch(() => {});
-      throw error;
-    }
-    return { ...result, freshness: "unverified" };
-  } catch (error) {
-    throwIfAborted(signal);
-    if (cached) return useCache(true);
-    errors.push(errorDetail(error));
-    throw new Error("模板下载失败，所有方式均不可用:\n" + errors.map(detail => "  - " + detail).join("\n"));
-  }
+  if (cached) return useCache(true);
+  throw new Error("模板下载失败，所有方式均不可用:\n" + errors.map(detail => "  - " + detail).join("\n"));
 }

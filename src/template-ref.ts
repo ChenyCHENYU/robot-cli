@@ -14,6 +14,6 @@ export function parseTemplateRef(ref: string): string {
 export const freshnessLabel = {
   verified: "已核对主仓库分支",
   offline: "离线复用，未确认最新",
-  unverified: "备用来源，未核实主仓库提交",
+  unverified: "未独立核实主仓库提交",
   pinned: "已锁定版本",
 } as const;

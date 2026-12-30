@@ -150,6 +150,59 @@ describe("downloadTemplate", () => {
     expect(vi.mocked(spawn).mock.calls).toHaveLength(before);
   });
 
+  it("uses the main GitHub archive before a working but obsolete Git mirror, even with a warm cache", async () => {
+    const repoUrl = "https://github.com/user/main-before-mirror";
+    const giteeUrl = "https://gitee.com/user/old-mirror";
+    const calls: string[] = [];
+    // Git is installed, but cloning or checking the GitHub branch fails.
+    vi.mocked(spawn).mockImplementation((_, args) => {
+      calls.push((args as string[]).join(" "));
+      const child = new EventEmitter();
+      Object.assign(child, { stderr: new EventEmitter(), kill: vi.fn() });
+      queueMicrotask(() => child.emit("close", 128));
+      return child as ReturnType<typeof spawn>;
+    });
+    const archive = (id: string) => {
+      const end = Buffer.alloc(22);
+      end.writeUInt32LE(0x06054b50);
+      end.writeUInt16LE(40, 20);
+      return new Response(Buffer.concat([Buffer.from([0x50, 0x4b, 3, 4]), end, Buffer.from(id)]));
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(archive("a".repeat(40)))
+      .mockResolvedValueOnce(archive("b".repeat(40)));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.mocked(extract).mockImplementation(fakeExtraction);
+    for (const id of ["a", "b"]) {
+      const result = await downloadTemplate({ repoUrl, giteeUrl });
+      try {
+        expect(result).toMatchObject({
+          source: "HTTP/codeload.github.com", revision: id.repeat(40), fromCache: false, freshness: "unverified",
+        });
+      } finally { await fs.remove(result.cleanupPath!); }
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(calls.join(" ")).not.toContain(giteeUrl);
+  });
+
+  it("only tries the mirror after all primary archive endpoints fail", async () => {
+    unavailableGit();
+    const fetchMock = vi.fn(async (url: string) => url.includes("gitee.com")
+      ? new Response(Buffer.from([0x50, 0x4b, 3, 4]))
+      : new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.mocked(extract).mockImplementation(fakeExtraction);
+    const result = await downloadTemplate({
+      repoUrl: "https://github.com/user/repo", giteeUrl: "https://gitee.com/user/repo",
+    }, { noCache: true });
+    try {
+      expect(fetchMock.mock.calls.map(([url]) => new URL(url).hostname)).toEqual([
+        "codeload.github.com", "api.github.com", "github.com", "gitee.com",
+      ]);
+      expect(result).toMatchObject({ source: "HTTP/gitee.com", freshness: "unverified" });
+    } finally { await fs.remove(result.cleanupPath!); }
+  });
+
   it("switches sources after invalid ZIP content and accepts API commit-hash roots", async () => {
     unavailableGit();
     const fetchMock = vi.fn()
@@ -189,6 +242,33 @@ describe("downloadTemplate", () => {
     controller.abort();
     await rejection;
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows active GitHub clones to continue and switches to the archive after inactivity", async () => {
+    vi.useFakeTimers();
+    const child = new EventEmitter();
+    const stderr = new EventEmitter();
+    const kill = vi.fn(() => {
+      queueMicrotask(() => child.emit("close", null));
+      return true;
+    });
+    Object.assign(child, { stderr, kill });
+    vi.mocked(spawn).mockReturnValue(child as ReturnType<typeof spawn>);
+    const fetchMock = vi.fn(async () => new Response(Buffer.from([0x50, 0x4b, 3, 4])));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.mocked(extract).mockImplementation(fakeExtraction);
+    const downloading = downloadTemplate({ repoUrl: "https://github.com/user/repo" }, { noCache: true });
+    await vi.waitFor(() => expect(vi.mocked(spawn).mock.results.at(-1)?.value).toBe(child));
+    await vi.advanceTimersByTimeAsync(12_000);
+    stderr.emit("data", Buffer.from("Receiving objects: 40%"));
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3_000);
+    const result = await downloading;
+    try {
+      expect(kill).toHaveBeenCalledWith("SIGTERM");
+      expect(result.source).toBe("HTTP/codeload.github.com");
+    } finally { await fs.remove(result.cleanupPath!); }
   });
 
   it("terminates an active Git clone on cancellation without attempting HTTP", async () => {

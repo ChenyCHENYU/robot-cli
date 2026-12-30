@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.1/docs/assets/robot-admin.svg" alt="Robot" width="76" height="76">
+  <img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.2/docs/assets/robot-admin.svg" alt="Robot" width="76" height="76">
 </p>
 
 <h1 align="center">Robot CLI</h1>
@@ -26,7 +26,7 @@ npx @agile-team/robot-cli@latest create
 
 只想看看创建计划，可以在命令末尾加 `--dry-run`。预览不会下载项目模板、创建项目目录或安装项目依赖。
 
-<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.1/docs/assets/create.png" width="760" alt="创建向导第一步。黄色光标停在 PC 管理后台，下方显示所用技术和可用按键"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.2/docs/assets/create.png" width="760" alt="创建向导第一步。黄色光标停在 PC 管理后台，下方显示所用技术和可用按键"></p>
 
 | 向导步骤 | 你要做什么 |
 | --- | --- |
@@ -74,7 +74,7 @@ CLI 本身支持 Node 20.12 及以上的 20.x，或 Node 22 及以上。创建�
 robot create portal-admin -t robot-admin --preset custom
 ```
 
-<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.1/docs/assets/custom.png" width="760" alt="PC 多选界面。组件演示与系统管理已经勾选，当前焦点位于尚未勾选的分析仪表盘"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.2/docs/assets/custom.png" width="760" alt="PC 多选界面。组件演示与系统管理已经勾选，当前焦点位于尚未勾选的分析仪表盘"></p>
 
 上图是从 `robot create` 逐步选择的结果，已勾选「组件演示与预览」和「系统管理」。此时按空格会再选中「分析仪表盘」，直接回车则仅保留已勾选项和基础功能。
 
@@ -113,7 +113,7 @@ robot create minimal-admin --yes --keep none --dry-run
 robot create mobile-demo -t robot-h5 --title "现场作业" --yes --no-git --skip-install
 ```
 
-<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.1/docs/assets/finish.png" width="760" alt="H5 创建完成页。显示模板真实提交、跳过 Git 和安装的状态，以及 pnpm 启动命令和首次验证事项"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.2/docs/assets/finish.png" width="760" alt="H5 创建完成页。显示模板真实提交、跳过 Git 和安装的状态，以及 pnpm 启动命令和首次验证事项"></p>
 
 **部署方式可选**　默认沿用模板的部署预设。独立应用使用自己的登录服务，宿主集成由 wl-mbase 提供身份。本地 `pnpm run dev` 仍使用模板的演示模式。
 
@@ -206,7 +206,7 @@ robot info ./mobile-demo    # 从上级目录查看指定项目
 `info` 读取本地创建记录和当前项目清单，不执行项目脚本。它只推荐实际存在的启动和检查命令。模板自己的 README 会保留，另有两份交接文件。
 
 - `ROBOT_PROJECT.md` 保存创建时的启动、配置和检查说明。
-- `.robot-cli/project.json` 记录模板、分支、包版本、提交、缓存来源与创建时间。归档无法确认提交时会标为未提供。H5 自带的 `.jhlc/project.json` 也会保留。
+- `.robot-cli/project.json` 记录模板、分支、包版本、提交、缓存来源与创建时间。CLI 会保留 GitHub 压缩包自带的提交号。读不到提交号时，完成页会显示「未提供」。H5 自带的 `.jhlc/project.json` 也会保留。
 
 ## 排查问题
 
@@ -216,7 +216,7 @@ robot info ./mobile-demo    # 从上级目录查看指定项目
 robot doctor --project
 ```
 
-<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.1/docs/assets/doctor.png" width="760" alt="mobile-demo 项目本地诊断。提示尚未安装依赖，并列出 pnpm install、启动脚本与品牌配置"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/ChenyCHENYU/robot-cli/v3.4.2/docs/assets/doctor.png" width="760" alt="mobile-demo 项目本地诊断。提示尚未安装依赖，并列出 pnpm install、启动脚本与品牌配置"></p>
 
 上图来自使用 `--skip-install` 的 H5 示例。看到「未发现安装结果」时，先核对包管理器和脚本，再运行 `pnpm install`。
 
@@ -232,7 +232,7 @@ robot doctor --project
 | PC 能登录却没有菜单 | 核对当前公司、账号角色、菜单授权和权限接口响应 |
 | H5 首页能打开，刷新后 404 | 核对部署路径和服务器回退到 `index.html` 的配置 |
 
-**模板来源**　优先用 Git 克隆主仓库，配置了镜像的模板可回退到 Gitee。Git 下载失败后尝试 HTTP ZIP，优先 GitHub 归档。镜像可能落后，包版本相同也要核对提交号。
+**如何确认拿到哪一版**　在完成页或 `ROBOT_PROJECT.md` 查看来源、版本状态和提交号。若显示「未独立核实主仓库提交」或「离线复用，未确认最新」，请核对提交号。需要精确复现时，用 [`--ref` 固定模板](#模板版本与缓存)。
 
 ## 常用命令
 
@@ -273,13 +273,17 @@ robot create reference-app --yes --preset full --no-cache
 
 ## 模板版本与缓存
 
+`@latest` 选择 npm 上的 CLI 版本。默认创建项目时，CLI 会从模板仓库获取分支内容。模板维护者更新主分支后，使用者无需等 CLI 再次发版。
+
+**内置模板的下载顺序**　主仓库 Git → 主仓库 ZIP 压缩包 → 备用镜像。Robot Admin 从 GitHub 克隆失败时，先尝试 GitHub 压缩包，再尝试 Gitee 镜像。Robot H5 只使用自己的 GitHub 仓库。
+
 | 场景 | CLI 会怎么做 |
 | --- | --- |
-| 首次创建 | 优先从 Git 主仓库拉取，记录实际提交号 |
+| 首次创建 | 记录实际来源。GitHub 压缩包可能自带提交号，未与主仓库分支独立比对时仍会提示 |
 | 再次创建 | 先核对分支最新提交。提交未变则复用，有更新就重新下载 |
-| 已确认上游更新，下载却失败 | 停止创建，避免生成已知过期的项目 |
-| 无法核对远端 | 近期主仓库缓存可带提示复用。超过 24 小时先重试下载，全部失败再提示回退。镜像或归档无法核实提交时会标明 |
-| 指定版本 | 只接受指定的 Git 标签或提交。失败时停止，不切换分支或镜像 |
+| 已确认上游更新 | 只接受与主仓库提交一致的模板。无法取得该版本时停止创建，避免复用旧缓存 |
+| 无法核对远端 | 先尝试在线下载。所有来源均不可用时，才回退到可用的本地缓存，并提示未确认最新版本 |
+| 指定 `--ref` | 固定 Git 标签或完整提交号。下载只走主仓库 Git，失败时停止，不切换到分支压缩包或镜像 |
 
 在已有项目里运行 `robot info`，复制“固定模板”提示中的完整提交号。例如，下方命令使用一份已验收的 PC 模板快照。
 
@@ -287,7 +291,9 @@ robot create reference-app --yes --preset full --no-cache
 robot create replay-admin -t robot-admin --ref e0c53fdfaf2de5900ed7eb99b29a6557f263cdfa --yes
 ```
 
-标签会重新从原仓库读取。需要重复生成同一快照时，优先使用完整提交号，可命中之前按提交保存的缓存。模板版本与 CLI 版本、项目依赖版本分别管理。`--no-cache` 绕过缓存，`robot doctor --clear-cache` 清理本机所有模板缓存。
+标签会重新从原仓库读取。需要重复生成同一快照时，优先使用完整提交号，可命中之前按提交保存的缓存。模板版本与 CLI 版本、项目依赖版本分别管理。
+
+`--no-cache` 本次不读取或写入缓存，`robot doctor --clear-cache` 清理本机所有模板缓存。使用 `--from` 指定非 GitHub 仓库时，若无法核对远端，CLI 可能先复用 24 小时内带提交号的本地缓存。
 
 <details>
 <summary>模板维护者 · 可选的能力声明</summary>
